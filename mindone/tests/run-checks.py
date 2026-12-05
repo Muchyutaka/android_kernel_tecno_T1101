@@ -73,6 +73,7 @@ CHECKS = {
     'musb-host-defer-resume': ('musb-host-defer-resume-check.py', [TREE]),
     'musb-host-suspend': ('musb-host-suspend-check.py', [TREE]),
     'ois-mindone': ('ois-mindone-check.py', [TREE]),
+    'oot-build-hardening': ('oot-build-hardening-check.py', [TREE]),
     'panel-control': ('panel-control-check.py', ['--tree', TREE]),
     'pd-adapter-tcpm': ('pd-adapter-tcpm-check.py', [TREE]),
     'pd-dcs-policy': ('pd-dcs-policy-check.py', [TREE]),
