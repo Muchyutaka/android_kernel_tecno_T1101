@@ -11,7 +11,8 @@ CTRL = 'mindone/modules/mtk_chg_det/controller.c'
 ADAPT = 'mindone/modules/mtk_chg_det/adapter.c'
 ETA = 'mindone/modules/eta6965_charger/eta6965_charger.c'
 HARNESS = Path(__file__).resolve().parent / CHECK
-CASES = ('irq-during-suspend', 'enodata-retry-and-cap', 'silent-attach-in-sleep', 'eta-suspend-resume')
+CASES = ('irq-during-suspend', 'enodata-retry-and-cap', 'silent-attach-in-sleep', 'eta-suspend-resume',
+         'eta-otg-suspend-resume')
 FLAGS = ['cc', '-std=gnu11', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
          '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-Wno-sign-compare', '-Wno-missing-field-initializers',
          '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
@@ -24,6 +25,10 @@ def fail(message):
 def extract_unit(ctrl, eta):
     c_start = ctrl.index('#define MINDONE_CHR_RETRY_MAX')
     c_end = ctrl.index('static int __init mindone_chr_init')
+    e_otg_start = eta.index('static int eta6965_set_otg(')
+    e_otg_end = eta.index('static int eta_op_enable_otg(')
+    e_reg_start = eta.index('static int eta_regulator_call(')
+    e_reg_end = eta.index('static const struct regulator_ops eta6965_otg_vbus_ops')
     e_get_start = eta.index('static int eta6965_psy_get_property(')
     e_get_end = eta.index('static int eta6965_psy_is_writeable(')
     e_pm_start = eta.index('static int eta6965_suspend(')
@@ -31,6 +36,8 @@ def extract_unit(ctrl, eta):
     return '\n'.join([
         '#include "stubs.h"',
         ctrl[c_start:c_end],
+        eta[e_otg_start:e_otg_end],
+        eta[e_reg_start:e_reg_end],
         eta[e_get_start:e_get_end],
         eta[e_pm_start:e_pm_end],
         '#include "cases.c"',
@@ -94,8 +101,20 @@ def main():
              'if (READ_ONCE(binding->eta->suspended))\n\t\t\t\t\tbinding->eta->notify_on_resume = true;',
              'if (0)\n\t\t\t\t\tbinding->eta->notify_on_resume = true;'),
             ('eta-drop-reg08-delta', 'eta',
-             'if (!eta->suspend_reg08_valid || rc != 0 ||\n\t\t    ((reg08 ^ eta->suspend_reg08) &\n\t\t     (REG08_VBUS_STAT_MASK | REG08_PG_STAT_MASK |\n\t\t      REG08_CHRG_STAT_MASK)))\n\t\t\tnotify = true;',
-             'if (0)\n\t\t\tnotify = true;'),
+             'if (!eta->suspend_reg08_valid || rc != 0 ||\n\t\t\t    ((reg08 ^ eta->suspend_reg08) &\n\t\t\t     (REG08_VBUS_STAT_MASK | REG08_PG_STAT_MASK |\n\t\t\t      REG08_CHRG_STAT_MASK)))\n\t\t\t\tnotify = true;',
+             'if (0)\n\t\t\t\tnotify = true;'),
+            ('eta-drop-otg-suspend-defer', 'eta',
+             'if (suspended) {\n\t\t\teta->otg_pending = true;\n\t\t\teta->otg_desired = en;\n\t\t}',
+             'if (0) {\n\t\t\teta->otg_pending = true;\n\t\t\teta->otg_desired = en;\n\t\t}'),
+            ('eta-drop-otg-resume-replay', 'eta',
+             'if (replay_otg) {\n\t\t\trc = eta6965_logic(eta, ETA_OP_ENABLE_OTG, otg_desired,\n\t\t\t\t\t   NULL);',
+             'if (0) {\n\t\t\trc = eta6965_logic(eta, ETA_OP_ENABLE_OTG, otg_desired,\n\t\t\t\t\t   NULL);'),
+            ('eta-drop-otg-resume-notify', 'eta',
+             'notify = eta->notify_on_resume || replay_otg;',
+             'notify = eta->notify_on_resume;'),
+            ('eta-drop-otg-pending-is-enabled', 'eta',
+             'if (binding->eta->otg_pending)\n\t\t\t\tret = binding->eta->otg_desired ? 1 : 0;',
+             'if (0)\n\t\t\t\tret = binding->eta->otg_desired ? 1 : 0;'),
         )
         for name, target, before, after in mutants:
             m_ctrl, m_eta = ctrl, eta

@@ -47,6 +47,7 @@
 #include "mtk_drm_crtc.h"
 #include "mtk_drm_drv.h"
 #include <mindone/compat-drm-helper.h>
+#include <mindone/dsi-panel-select.h>
 #include "mtk_disp_recovery.h"
 #include "mtk_drm_helper.h"
 #include <drivers/gpu/drm/mediatek/mediatek_v2/mtk_mipi_tx.h>
@@ -9918,7 +9919,7 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 	struct mtk_dsi *dsi;
 	struct device *dev = &pdev->dev;
 	const struct of_device_id *of_id;
-	struct device_node *remote_node, *endpoint;
+	struct device_node *remote_node;
 	struct resource *regs;
 	int irq_num;
 	int comp_id;
@@ -9950,31 +9951,28 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 	dsi->driver_data = (struct mtk_dsi_driver_data *)of_id->data;
 
 	if (!dsi->is_slave) {
-		endpoint = of_graph_get_next_endpoint(dev->of_node, NULL);
-		if (endpoint) {
-			remote_node = of_graph_get_remote_port_parent(endpoint);
-			if (!remote_node) {
-				dev_err(dev, "No panel connected\n");
-				ret = -ENODEV;
-				goto error;
-			}
+		remote_node = mindone_dsi_get_active_panel(dev->of_node);
+		if (!remote_node) {
+			dev_err(dev, "No panel connected\n");
+			ret = -ENODEV;
+			goto error;
+		}
 
-			dsi->bridge = of_drm_find_bridge(remote_node);
-			dsi->panel = of_drm_find_panel(remote_node);
-			of_node_put(remote_node);
-			if (IS_ERR_OR_NULL(dsi->bridge) && IS_ERR_OR_NULL(dsi->panel)) {
-				dev_info(dev, "Waiting for bridge or panel driver\n");
-				dsi->panel = NULL;
-				ret = -EPROBE_DEFER;
-				goto error;
-			}
-			if (dsi->panel)
-				dsi->ext = find_panel_ext(dsi->panel);
-			if (dsi->slave_dsi) {
-				dsi->slave_dsi->ext = dsi->ext;
-				dsi->slave_dsi->panel = dsi->panel;
-				dsi->slave_dsi->bridge = dsi->bridge;
-			}
+		dsi->bridge = of_drm_find_bridge(remote_node);
+		dsi->panel = of_drm_find_panel(remote_node);
+		of_node_put(remote_node);
+		if (IS_ERR_OR_NULL(dsi->bridge) && IS_ERR_OR_NULL(dsi->panel)) {
+			dev_info(dev, "Waiting for bridge or panel driver\n");
+			dsi->panel = NULL;
+			ret = -EPROBE_DEFER;
+			goto error;
+		}
+		if (dsi->panel)
+			dsi->ext = find_panel_ext(dsi->panel);
+		if (dsi->slave_dsi) {
+			dsi->slave_dsi->ext = dsi->ext;
+			dsi->slave_dsi->panel = dsi->panel;
+			dsi->slave_dsi->bridge = dsi->bridge;
 		}
 	}
 

@@ -108,7 +108,7 @@ static long wmt_detect_unlocked_ioctl(struct file *filp, unsigned int cmd, unsig
 		break;
 
 	case COMBO_IOCTL_DO_SDIO_AUDOK:
-		retval = sdio_detect_do_autok(arg);
+		retval = -EOPNOTSUPP;
 		break;
 
 	case COMBO_IOCTL_CONNSYS_SOC_HW_INIT:
@@ -117,7 +117,6 @@ static long wmt_detect_unlocked_ioctl(struct file *filp, unsigned int cmd, unsig
 
 	case COMBO_IOCTL_GET_SOC_CHIP_ID:
 		retval = wmt_plat_get_soc_chipid();
-		/*get soc chipid by HAL interface */
 		break;
 
 	case COMBO_IOCTL_GET_ADIE_CHIP_ID:
@@ -125,7 +124,7 @@ static long wmt_detect_unlocked_ioctl(struct file *filp, unsigned int cmd, unsig
 		break;
 
 	case COMBO_IOCTL_MODULE_CLEANUP:
-		retval = sdio_detect_exit();
+		retval = 0;
 		break;
 
 	case COMBO_IOCTL_DO_MODULE_INIT:
@@ -307,9 +306,6 @@ static int wmt_detect_driver_init(void)
 	int cdevErr = -1;
 	int ret = -1;
 
-	/*init SDIO-DETECT module */
-	sdio_detect_init();
-
 #ifdef MTK_WCN_COMBO_CHIP_SUPPORT
 	ret = platform_driver_register(&wmt_detect_driver);
 	if (ret)
@@ -365,8 +361,6 @@ err1:
 	}
 
 err0:
-	sdio_detect_exit();
-
 #ifdef MTK_WCN_COMBO_CHIP_SUPPORT
 	platform_driver_unregister(&wmt_detect_driver);
 #endif
@@ -392,8 +386,6 @@ static void wmt_detect_driver_exit(void)
 
 	cdev_del(&gWmtDetectCdev);
 	unregister_chrdev_region(dev, WMT_DETECT_DEV_NUM);
-
-	sdio_detect_exit();
 
 #ifdef MTK_WCN_COMBO_CHIP_SUPPORT
 	if (wmt_detect_driver.driver.p)

@@ -22,6 +22,16 @@ on:
         required: false
         type: boolean
         default: false
+      upload_to_gcs:
+        description: Upload verified kernel tarball and checksums to GCS when GCP repository variables are configured
+        required: false
+        type: boolean
+        default: true
+      promote_gcs_latest:
+        description: Also promote uploaded kernel tarball to kernel/mindone-kernel-6.18.tar.zst in GCS
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -98,13 +108,59 @@ jobs:
           git config --global user.email kernel-ci@users.noreply.github.com
           git config --global color.ui false
 
+      - name: Authenticate to Google Cloud via OIDC
+        if: >-
+          vars.GCP_WIF_PROVIDER != '' &&
+          vars.GCP_UPLOADER_SA != '' &&
+          vars.GCP_ASSETS_BUCKET != ''
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_UPLOADER_SA }}
+
+      - name: Set up gcloud CLI
+        if: >-
+          vars.GCP_WIF_PROVIDER != '' &&
+          vars.GCP_UPLOADER_SA != '' &&
+          vars.GCP_ASSETS_BUCKET != ''
+        uses: google-github-actions/setup-gcloud@v2
+
       - name: Fetch pinned Google GKI prebuilts
+        env:
+          GCP_ASSETS_BUCKET: ${{ vars.GCP_ASSETS_BUCKET }}
+          GKI_BUILD_ID: ${{ steps.gki.outputs.build_id }}
         run: |
           set -euo pipefail
           GKI_DIR="$RUNNER_TEMP/gki-prebuilt"
-          python3 -B src/mindone/modules/tools/scripts/fetch-gki-prebuilt.py \
-            --gki-base src/mindone/gki-base.json \
-            --dest "$GKI_DIR"
+          CACHE_OBJ=""
+          if [ -n "$GCP_ASSETS_BUCKET" ] && command -v gcloud >/dev/null 2>&1; then
+            CACHE_OBJ="gs://${GCP_ASSETS_BUCKET}/kernel-cache/gki-prebuilt-${GKI_BUILD_ID}.tar.zst"
+          fi
+          mkdir -p "$GKI_DIR"
+          CACHE_HIT=0
+          if [ -n "$CACHE_OBJ" ] && gcloud storage ls "$CACHE_OBJ" >/dev/null 2>&1; then
+            echo "Restoring GKI prebuilts from $CACHE_OBJ"
+            if gcloud storage cat "$CACHE_OBJ" | tar -I 'zstd -d -T0' -xf - -C "$GKI_DIR"; then
+              CACHE_HIT=1
+            else
+              echo "WARN: GKI prebuilts cache restore failed; re-fetching from Google CI" >&2
+              rm -rf "$GKI_DIR"
+              mkdir -p "$GKI_DIR"
+            fi
+          fi
+          if [ "$CACHE_HIT" != "1" ]; then
+            python3 -B src/mindone/modules/tools/scripts/fetch-gki-prebuilt.py \
+              --gki-base src/mindone/gki-base.json \
+              --dest "$GKI_DIR"
+            if [ -n "$CACHE_OBJ" ]; then
+              CACHE_TMP="$RUNNER_TEMP/gki-prebuilt-${GKI_BUILD_ID}.tar.zst"
+              if tar -I 'zstd -T0 -3' -cf "$CACHE_TMP" -C "$GKI_DIR" .; then
+                gcloud storage cp "$CACHE_TMP" "${CACHE_OBJ}.tmp.${GITHUB_RUN_ID}" \
+                  && gcloud storage mv "${CACHE_OBJ}.tmp.${GITHUB_RUN_ID}" "$CACHE_OBJ" || true
+              fi
+              rm -f "$CACHE_TMP"
+            fi
+          fi
           python3 -B - "$GKI_DIR/manifest.xml" "${{ steps.gki.outputs.ack_commit }}" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
@@ -117,13 +173,35 @@ jobs:
           PY
 
       - name: Sync pinned ACK Kleaf DDK workspace
+        env:
+          GCP_ASSETS_BUCKET: ${{ vars.GCP_ASSETS_BUCKET }}
+          GKI_BUILD_ID: ${{ steps.gki.outputs.build_id }}
+          ACK_COMMIT: ${{ steps.gki.outputs.ack_commit }}
         run: |
           set -euo pipefail
           GKI_DIR="$RUNNER_TEMP/gki-prebuilt"
+          ACK_SHORT="${ACK_COMMIT:0:12}"
+          DDK_CACHE=""
+          if [ -n "$GCP_ASSETS_BUCKET" ] && command -v gcloud >/dev/null 2>&1; then
+            DDK_CACHE="gs://${GCP_ASSETS_BUCKET}/kernel-cache/kleaf-ddk-${GKI_BUILD_ID}-${ACK_SHORT}.tar.zst"
+          fi
           mkdir -p ws && cd ws
-          repo init --standalone-manifest -u "file://$GKI_DIR/manifest.xml" --depth=1 --no-tags
-          mkdir -p .repo/local_manifests
-          cat > .repo/local_manifests/prune-non-ddk.xml <<'XML'
+          DDK_HIT=0
+          if [ -n "$DDK_CACHE" ] && gcloud storage ls "$DDK_CACHE" >/dev/null 2>&1; then
+            echo "Restoring Kleaf DDK workspace from $DDK_CACHE"
+            if gcloud storage cat "$DDK_CACHE" | tar -I 'zstd -d -T0' -xf - -C .; then
+              DDK_HIT=1
+            else
+              echo "WARN: Kleaf DDK cache restore failed; re-syncing workspace" >&2
+              cd ..
+              rm -rf ws
+              mkdir -p ws && cd ws
+            fi
+          fi
+          if [ "$DDK_HIT" != "1" ]; then
+            repo init --standalone-manifest -u "file://$GKI_DIR/manifest.xml" --depth=1 --no-tags
+            mkdir -p .repo/local_manifests
+            cat > .repo/local_manifests/prune-non-ddk.xml <<'XML'
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
             <remove-project name="kernel/common" />
@@ -150,7 +228,16 @@ jobs:
             <remove-project name="platform/external/u-boot" />
           </manifest>
           XML
-          repo sync -c -j8 --no-tags
+            repo sync -c -j8 --no-tags
+            if [ -n "$DDK_CACHE" ]; then
+              DDK_TMP="${DDK_CACHE}.tmp.${GITHUB_RUN_ID}"
+              if tar --exclude='.repo' --exclude='.git' -I 'zstd -T0 -3' -cf - . | gcloud storage cp - "$DDK_TMP"; then
+                gcloud storage mv "$DDK_TMP" "$DDK_CACHE" || true
+              else
+                gcloud storage rm "$DDK_TMP" >/dev/null 2>&1 || true
+              fi
+            fi
+          fi
           mv "$GITHUB_WORKSPACE/src" common
           printf 'common --host_platform=@platforms//host\n' > user.bazelrc
           git -C common log --oneline -1
@@ -254,6 +341,7 @@ jobs:
           cp -f common/mindone/system_dlkm.modules.load "$KIT/modules.load.system"
           cp -f common/mindone/system_dlkm.modules.load "$KIT/system_dlkm.modules.load"
           cp -f "$GKI_DIR/system_dlkm.modules.blocklist" "$KIT/system_dlkm.modules.blocklist"
+          : > "$KIT/modules.load.exclude"
 
           for lf in "$KIT/modules.load" "$KIT/modules.load.ramdisk" "$KIT/modules.load.recovery"; do
             while IFS= read -r mod; do
@@ -300,7 +388,29 @@ jobs:
 
           SRC_COMMIT=$(git -C common rev-parse HEAD)
           KERNEL_RELEASE=$(sed -n 's/^kernel_release=//p' "$KIT/gki-info.txt")
-          strings "$KIT/Image" | grep -Fq "Linux version $KERNEL_RELEASE"
+          grep -aFq "Linux version $KERNEL_RELEASE" "$KIT/Image"
+
+          DEPMOD_STAGE="$RUNNER_TEMP/depmod-stage"
+          rm -rf "$DEPMOD_STAGE"
+          mkdir -p "$DEPMOD_STAGE/lib/modules/$KERNEL_RELEASE"
+          cp -f "$KIT/modules"/*.ko "$DEPMOD_STAGE/lib/modules/$KERNEL_RELEASE/"
+          cp -f "$KIT/modules.builtin" "$KIT/modules.builtin.modinfo" "$DEPMOD_STAGE/lib/modules/$KERNEL_RELEASE/"
+          : > "$DEPMOD_STAGE/lib/modules/$KERNEL_RELEASE/modules.order"
+          DEPMOD_LOG="$RUNNER_TEMP/depmod.log"
+          DEPMOD_BIN="prebuilts/kernel-build-tools/linux-x86/bin/depmod"
+          if [ ! -x "$DEPMOD_BIN" ]; then
+            DEPMOD_BIN="$(PATH="$PATH:/usr/sbin:/sbin" command -v depmod)"
+          fi
+          if ! "$DEPMOD_BIN" -b "$DEPMOD_STAGE" -e -E "$KIT/vmlinux.symvers" -F "$KIT/System.map" "$KERNEL_RELEASE" >"$DEPMOD_LOG" 2>&1; then
+            cat "$DEPMOD_LOG" >&2
+            exit 1
+          fi
+          if grep -vE 'rust_binder\.ko disagrees about version of symbol _R[A-Za-z0-9_]+' "$DEPMOD_LOG" \
+            | grep -iE 'unknown[[:space:]]+symbol|unresolved[[:space:]]+symbol|needs[[:space:]]+unknown|disagrees|disagreement|version[[:space:]]+(mismatch|conflict)'; then
+            cat "$DEPMOD_LOG" >&2
+            exit 1
+          fi
+          rm -rf "$DEPMOD_STAGE"
 
           python3 -B - "$KIT" "$KERNEL_RELEASE" "$TAG" "$SRC_COMMIT" "$ACK_TAG" "$ACK_COMMIT" "$GKI_BUILD_ID" <<'PY'
           import hashlib
@@ -390,29 +500,74 @@ jobs:
           PY
 
           tar -C "$RUNNER_TEMP" -czf "$REL_DIR/${KIT_NAME}.tar.gz" "$KIT_NAME"
+          command -v zstd >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd; }
+          tar -I 'zstd -T0 -3' -C "$KIT" -cf "$REL_DIR/${KIT_NAME}.tar.zst" .
           cp -f "$KIT/Image.gz" "$REL_DIR/Image.gz"
           cp -f "$KIT/dtb/mindone.dtb" "$REL_DIR/mindone.dtb"
           cp -f "$KIT/dtbo.img" "$REL_DIR/dtbo.img"
           cp -f "$KIT/build-manifest.json" "$REL_DIR/build-manifest.json"
           (
             cd "$REL_DIR"
-            sha256sum "${KIT_NAME}.tar.gz" Image.gz mindone.dtb dtbo.img build-manifest.json > SHA256SUMS
+            sha256sum "${KIT_NAME}.tar.gz" "${KIT_NAME}.tar.zst" Image.gz mindone.dtb dtbo.img build-manifest.json > SHA256SUMS
           )
           cat "$REL_DIR/SHA256SUMS"
+          ZST_SHA="$(sha256sum "$REL_DIR/${KIT_NAME}.tar.zst" | awk '{print $1}')"
           echo "kit_name=$KIT_NAME" >> "$GITHUB_OUTPUT"
           echo "kernel_release=$KERNEL_RELEASE" >> "$GITHUB_OUTPUT"
           echo "source_commit=$SRC_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "zst_sha256=$ZST_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Generate SLSA build provenance attestations
+        if: github.event.repository.visibility == 'public'
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
             ${{ runner.temp }}/release-assets/*.tar.gz
+            ${{ runner.temp }}/release-assets/*.tar.zst
             ${{ runner.temp }}/release-assets/Image.gz
             ${{ runner.temp }}/release-assets/mindone.dtb
             ${{ runner.temp }}/release-assets/dtbo.img
             ${{ runner.temp }}/release-assets/build-manifest.json
             ${{ runner.temp }}/release-assets/SHA256SUMS
+
+      - name: Refresh Google Cloud OIDC token for GCS upload
+        if: >-
+          vars.GCP_WIF_PROVIDER != '' &&
+          vars.GCP_UPLOADER_SA != '' &&
+          vars.GCP_ASSETS_BUCKET != '' &&
+          (github.event_name == 'release' || inputs.upload_to_gcs == true)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_UPLOADER_SA }}
+
+      - name: Upload verified kernel bundle to GCS
+        if: >-
+          vars.GCP_WIF_PROVIDER != '' &&
+          vars.GCP_UPLOADER_SA != '' &&
+          vars.GCP_ASSETS_BUCKET != '' &&
+          (github.event_name == 'release' || inputs.upload_to_gcs == true)
+        env:
+          GCP_ASSETS_BUCKET: ${{ vars.GCP_ASSETS_BUCKET }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          KIT_NAME: ${{ steps.bundle.outputs.kit_name }}
+          ZST_SHA: ${{ steps.bundle.outputs.zst_sha256 }}
+          PROMOTE_LATEST: ${{ github.event_name == 'release' || inputs.promote_gcs_latest == true }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release-assets"
+          sha256sum -c SHA256SUMS
+          DEST="gs://${GCP_ASSETS_BUCKET}/kernel/releases/${TAG}"
+          gcloud storage cp "${KIT_NAME}.tar.zst" "${DEST}/${KIT_NAME}.tar.zst"
+          gcloud storage cp build-manifest.json "${DEST}/build-manifest.json"
+          gcloud storage cp SHA256SUMS "${DEST}/SHA256SUMS"
+          if [ "$PROMOTE_LATEST" = "true" ]; then
+            printf '%s  mindone-kernel-6.18.tar.zst\n' "$ZST_SHA" > mindone-kernel-6.18.tar.zst.sha256
+            gcloud storage cp "${KIT_NAME}.tar.zst" "gs://${GCP_ASSETS_BUCKET}/kernel/mindone-kernel-6.18.tar.zst"
+            gcloud storage cp mindone-kernel-6.18.tar.zst.sha256 "gs://${GCP_ASSETS_BUCKET}/kernel/mindone-kernel-6.18.tar.zst.sha256"
+            gcloud storage cp build-manifest.json "gs://${GCP_ASSETS_BUCKET}/kernel/latest-manifest.json"
+          fi
+          gcloud storage ls -l "${DEST}/" "gs://${GCP_ASSETS_BUCKET}/kernel/"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v7
@@ -432,6 +587,7 @@ jobs:
           cd "$RUNNER_TEMP/release-assets"
           gh release upload "$TAG" \
             "${KIT_NAME}.tar.gz" \
+            "${KIT_NAME}.tar.zst" \
             Image.gz \
             mindone.dtb \
             dtbo.img \
@@ -461,8 +617,10 @@ jobs:
             printf -- '- Built on GitHub Actions `ubuntu-24.04` via Kleaf DDK: %s/%s/actions/runs/%s\n' \
               "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
             printf -- '- Verify checksums: `sha256sum -c SHA256SUMS`\n'
-            printf -- '- Verify SLSA provenance: `gh attestation verify %s.tar.gz --repo %s`\n' \
-              "$KIT_NAME" "$GITHUB_REPOSITORY"
+            if [ "${{ github.event.repository.visibility }}" = "public" ]; then
+              printf -- '- Verify SLSA provenance: `gh attestation verify %s.tar.gz --repo %s`\n' \
+                "$KIT_NAME" "$GITHUB_REPOSITORY"
+            fi
           } > "$NOTES_FILE"
           PREV_TAG="$(git -C ws/common describe --tags --abbrev=0 --exclude unreleased-queue 2>/dev/null || true)"
           if [ -n "$PREV_TAG" ]; then
@@ -474,6 +632,7 @@ jobs:
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" \
               "${KIT_NAME}.tar.gz" \
+              "${KIT_NAME}.tar.zst" \
               Image.gz \
               mindone.dtb \
               dtbo.img \
@@ -485,6 +644,7 @@ jobs:
           else
             gh release create "$TAG" \
               "${KIT_NAME}.tar.gz" \
+              "${KIT_NAME}.tar.zst" \
               Image.gz \
               mindone.dtb \
               dtbo.img \

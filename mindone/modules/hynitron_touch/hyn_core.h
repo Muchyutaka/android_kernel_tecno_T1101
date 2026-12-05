@@ -355,9 +355,9 @@ int hyn_gesture_init(struct hyn_ts_data *ts_data);
 void hyn_gesture_report(struct hyn_ts_data *ts_data);
 void hyn_gesture_exit(struct hyn_ts_data *ts_data);
 
-int hyn_proximity_exit(void);
-int hyn_proximity_int(struct hyn_ts_data *ts_data);
-int hyn_proximity_report(u8 proximity_value);
+static inline int hyn_proximity_exit(void) { return 0; }
+static inline int hyn_proximity_int(struct hyn_ts_data *ts_data) { (void)ts_data; return 0; }
+static inline int hyn_proximity_report(u8 proximity_value) { (void)proximity_value; return 0; }
 
 int hyn_wait_irq_timeout(struct hyn_ts_data *ts_data,int msec);
 int factory_multitest(struct hyn_ts_data *ts_data ,char *cfg_path, u8 *data,s16 *test_th,u8 test_item);
@@ -366,14 +366,6 @@ int str_2_num(char *str,u8 type);
 u16 hyn_sum16(int val, u8* buf,u16 len);
 u32 hyn_sum32(int val, u32* buf,u16 len);
 
-
-//ic type
-extern const struct hyn_ts_fuc cst3xx_fuc;
 extern const struct hyn_ts_fuc cst66xx_fuc;
-extern const struct hyn_ts_fuc cst7xx_fuc;
-extern const struct hyn_ts_fuc cst8xxT_fuc;
-extern const struct hyn_ts_fuc cst92xx_fuc;
-extern const struct hyn_ts_fuc cst3240_fuc;
-extern const struct hyn_ts_fuc cst226se_fuc;
 
 #endif

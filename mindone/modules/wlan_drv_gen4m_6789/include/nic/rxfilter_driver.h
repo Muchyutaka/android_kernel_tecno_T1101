@@ -26,6 +26,7 @@ struct rxfilter_driver {
 	u8 live;
 	u8 committed[4];
 	u8 dirty;
+	u8 unsupported;
 };
 
 void rxfilterDriverInit(struct ADAPTER *adapter);

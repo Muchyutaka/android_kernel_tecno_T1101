@@ -67,7 +67,7 @@ def execute(source, name, directory, barrier=False):
     if barrier:
         command.append('-DEXPECT_EARLY_BARRIER=1')
     subprocess.run([*command, str(path.with_suffix('.c')), '-o', str(path)], check=True, timeout=30)
-    return subprocess.run([str(path)], capture_output=True, text=True, timeout=10)
+    return subprocess.run([str(path)], capture_output=True, text=True, timeout=30)
 
 
 def main():

@@ -5602,8 +5602,6 @@ int mtk_cfg80211_suspend(struct wiphy *wiphy,
 
 
 	if (prGlueInfo && prGlueInfo->prAdapter) {
-		set_bit(SUSPEND_FLAG_FOR_WAKEUP_REASON,
-			&prGlueInfo->prAdapter->ulSuspendFlag);
 		set_bit(SUSPEND_FLAG_CLEAR_WHEN_RESUME,
 			&prGlueInfo->prAdapter->ulSuspendFlag);
 		if (prGlueInfo->prAdapter->u4HostStatusEmiOffset)

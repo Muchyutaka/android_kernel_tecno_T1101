@@ -20,14 +20,17 @@ int main(int argc,char **argv) {
         int rc=mtk_cfg80211_vendor_set_packet_filter(&w,&d,p,capacity);
         assert(rc==expected_rc);
         if(rc==0) {
+            unsigned expected_calls=program_len==0?1U:DIV_ROUND_UP(program_len,PKT_OFLD_BUF_SIZE);
             assert(copied==program_len);
-            assert(calls==(program_len>PKT_OFLD_BUF_SIZE?2U:1U));
-            assert(frag_op[calls-1]==PKT_OFLD_OP_ENABLE);
+            assert(calls==expected_calls);
+            assert(frag_op[calls-1]==(program_len==0?PKT_OFLD_OP_DISABLE:PKT_OFLD_OP_ENABLE_V2));
+            for(unsigned i=0;i+1<calls;i++)assert(frag_op[i]==PKT_OFLD_OP_INSTALL && frag_lengths[i]==PKT_OFLD_BUF_SIZE);
             assert(frag_seq[0]==0);
             assert(frag_count[0]==(program_len<PKT_OFLD_BUF_SIZE?0U:calls));
-            if(calls==2)assert(frag_seq[1]==1 && frag_lengths[0]==PKT_OFLD_BUF_SIZE && frag_lengths[1]==program_len-PKT_OFLD_BUF_SIZE);
+            for(unsigned i=0;i<calls;i++)assert(frag_seq[i]==i);
+            assert(frag_lengths[calls-1]==program_len-(calls-1)*PKT_OFLD_BUF_SIZE);
         } else if(expected_rc==-EINVAL)assert(calls==0);
-        else assert(calls==(is_mode("fail2")?2U:1U));
+        else assert(calls==(is_mode("fail3")?3U:(is_mode("fail2")?2U:1U)));
         free(p);
     } else if(!strcmp(argv[1],"read")) {
         int rc=mtk_cfg80211_vendor_read_packet_filter(&w,&d,NULL,0);

@@ -74,7 +74,6 @@ iommu_gz	iommu_gz.ko	ddk	yes	vendor_dlkm	iommu_gz
 iommu_secure	iommu_secure.ko	ddk	yes	vendor_dlkm,recovery	iommu_secure
 leds-mtk	leds-mtk.ko	ddk	yes	vendor_dlkm,recovery	leds_mtk
 leds_mtk_disp	leds_mtk_disp.ko	ddk	yes	vendor_dlkm,recovery	leds_mtk_disp
-libarc4	libarc4.ko	gki	-	vendor_dlkm	-
 log_store	log_store.ko	ddk	yes	vendor_boot,recovery	log_store
 mainaf	mainaf.ko	ddk	yes	vendor_dlkm	mainaf
 mali_kbase_mt6789	mali_kbase_mt6789.ko	ddk	yes	vendor_dlkm	mali_kbase_r54

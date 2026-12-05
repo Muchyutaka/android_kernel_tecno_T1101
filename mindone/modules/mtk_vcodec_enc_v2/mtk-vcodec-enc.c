@@ -2235,15 +2235,20 @@ static void vb2ops_venc_buf_queue(struct vb2_buffer *vb)
 	struct mtk_video_enc_buf *mtk_buf =
 		container_of(vb2_v4l2, struct mtk_video_enc_buf, vb);
 
-	if ((vb->vb2_queue->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) &&
-	    (ctx->param_change != MTK_ENCODE_PARAM_NONE)) {
-		mtk_v4l2_debug(1, "[%d] Before id=%d encode parameter change %x",
-			       ctx->id,
-			       mtk_buf->vb.vb2_buf.index,
-			       ctx->param_change);
-		mtk_buf->param_change = ctx->param_change;
-		mtk_buf->enc_params = ctx->enc_params;
-		ctx->param_change = MTK_ENCODE_PARAM_NONE;
+	if (vb->vb2_queue->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+		if (vb2_start_streaming_called(&ctx->m2m_ctx->out_q_ctx.q) &&
+		    vb2_start_streaming_called(&ctx->m2m_ctx->cap_q_ctx.q) &&
+		    ctx->param_change != MTK_ENCODE_PARAM_NONE) {
+			mtk_v4l2_debug(1, "[%d] Before id=%d encode parameter change %x",
+				       ctx->id,
+				       mtk_buf->vb.vb2_buf.index,
+				       ctx->param_change);
+			mtk_buf->param_change = ctx->param_change;
+			mtk_buf->enc_params = ctx->enc_params;
+			ctx->param_change = MTK_ENCODE_PARAM_NONE;
+		} else {
+			mtk_buf->param_change = MTK_ENCODE_PARAM_NONE;
+		}
 	}
 
 	v4l2_m2m_buf_queue_check(ctx->m2m_ctx, to_vb2_v4l2_buffer(vb));
@@ -3608,6 +3613,7 @@ int mtk_vcodec_enc_ctrls_setup(struct mtk_vcodec_ctx *ctx)
 	}
 
 	v4l2_ctrl_handler_setup(&ctx->ctrl_hdl);
+	ctx->param_change = MTK_ENCODE_PARAM_NONE;
 
 	return 0;
 }

@@ -3346,19 +3346,25 @@ static int musb_h_get_frame_number(struct usb_hcd *hcd)
 static int musb_h_start(struct usb_hcd *hcd)
 {
 	struct musb *musb = hcd_to_musb(hcd);
+	struct usb_device *rhdev = hcd->self.root_hub;
 
-	/* NOTE: musb_start() is called when the hub driver turns
-	 * on port power, or when (OTG) peripheral starts.
-	 */
 	hcd->state = HC_STATE_RUNNING;
 	musb->port1_status = 0;
+	if (rhdev) {
+		if (musb_host_can_wakeup(musb))
+			device_set_wakeup_enable(&rhdev->dev, 1);
+		musb_usb_pm_register(musb, rhdev);
+	}
 	return 0;
 }
 
 static void musb_h_stop(struct usb_hcd *hcd)
 {
+	struct musb *musb = hcd_to_musb(hcd);
+
 	DBG(0, "musb_stop is called\n");
-	musb_stop(hcd_to_musb(hcd));
+	musb_usb_pm_unregister(musb);
+	musb_stop(musb);
 	hcd->state = HC_STATE_HALT;
 }
 

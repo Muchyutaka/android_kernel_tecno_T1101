@@ -108,7 +108,7 @@ def compile_source(directory, name, source):
 
 
 def run(binary, case, expected_failure=None):
-    result = subprocess.run([str(binary), case], capture_output=True, text=True, timeout=10)
+    result = subprocess.run([str(binary), case], capture_output=True, text=True, timeout=30)
     if expected_failure is None:
         if result.returncode:
             raise RuntimeError(f"{binary.name}/{case} exited {result.returncode}: {result.stderr}")

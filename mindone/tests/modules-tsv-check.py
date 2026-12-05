@@ -6,7 +6,7 @@ import re
 import sys
 
 
-GKI_MODULES = ('libarc4.ko', 'rfkill.ko', 'zram.ko', 'zsmalloc.ko')
+GKI_MODULES = ('rfkill.ko', 'zram.ko', 'zsmalloc.ko')
 LISTS = (('vendor_boot', 'mindone/vendor_boot.modules.load'),
          ('vendor_dlkm', 'mindone/vendor_dlkm.modules.load'),
          ('recovery', 'mindone/vendor_boot.modules.load.recovery'))

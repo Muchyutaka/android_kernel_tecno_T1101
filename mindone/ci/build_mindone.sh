@@ -19,17 +19,49 @@ GKI_BASE_JSON="$ROOT/$PKG/gki-base.json"
 GKI_BUILD_ID="${GKI_BUILD_ID:-$(python3 -B -c "import json,sys; print(json.load(open(sys.argv[1]))['gki_build_id'])" "$GKI_BASE_JSON")}"
 GKI_TARGET="${GKI_TARGET:-$(python3 -B -c "import json,sys; print(json.load(open(sys.argv[1]))['gki_target'])" "$GKI_BASE_JSON")}"
 GKI_DIR="${GKI_DIR:-$ROOT/prebuilts/gki/$GKI_TARGET}"
+GKI_LOCAL_DIR="${GKI_LOCAL_DIR:-}"
+GKI_OFFLINE="${GKI_OFFLINE:-0}"
 DIST_DIR="${DIST_DIR:-$ROOT/out/mindone/dist}"
 FETCH_SCRIPT="$ROOT/$PKG/modules/tools/scripts/fetch-gki-prebuilt.py"
 
 mkdir -p "$GKI_DIR"
 STAMP="$GKI_DIR/.gki-${GKI_BUILD_ID}-ready"
 if [ ! -f "$STAMP" ]; then
-  python3 -B "$FETCH_SCRIPT" \
-    --gki-base "$GKI_BASE_JSON" \
-    --build-id "$GKI_BUILD_ID" \
-    --target "$GKI_TARGET" \
-    --dest "$GKI_DIR"
+  if [ -n "$GKI_LOCAL_DIR" ]; then
+    for artifact in Image.gz gki-info.txt system_dlkm_staging_archive.tar.gz; do
+      if [ ! -f "$GKI_LOCAL_DIR/$artifact" ]; then
+        echo "FATAL: missing offline GKI artifact $GKI_LOCAL_DIR/$artifact" >&2
+        exit 1
+      fi
+      cp -Lf "$GKI_LOCAL_DIR/$artifact" "$GKI_DIR/$artifact"
+    done
+  elif [ -f "$GKI_DIR/Image.gz" ] && [ -f "$GKI_DIR/gki-info.txt" ] && [ -f "$GKI_DIR/system_dlkm_staging_archive.tar.gz" ]; then
+    :
+  elif [ "$GKI_OFFLINE" = "1" ]; then
+    echo "FATAL: GKI_OFFLINE=1 set but prebuilt GKI files are missing from $GKI_DIR (provide GKI_LOCAL_DIR or repo manifest project prebuilts/gki/$GKI_TARGET)" >&2
+    exit 1
+  else
+    python3 -B "$FETCH_SCRIPT" \
+      --gki-base "$GKI_BASE_JSON" \
+      --build-id "$GKI_BUILD_ID" \
+      --target "$GKI_TARGET" \
+      --dest "$GKI_DIR"
+  fi
+  python3 -B - "$GKI_BASE_JSON" "$GKI_DIR" <<'PY'
+import hashlib, json, pathlib, sys
+meta = json.loads(pathlib.Path(sys.argv[1]).read_text())
+gki_dir = pathlib.Path(sys.argv[2])
+for key, fname in (
+    ("image_gz_sha256", "Image.gz"),
+    ("system_dlkm_archive_sha256", "system_dlkm_staging_archive.tar.gz"),
+):
+    expected = meta.get(key)
+    if not expected:
+        raise SystemExit(f"FATAL: missing required {key} in {sys.argv[1]}")
+    actual = hashlib.sha256((gki_dir / fname).read_bytes()).hexdigest()
+    if actual != expected:
+        raise SystemExit(f"FATAL: {fname} sha256 mismatch: got {actual}, expected {expected}")
+PY
   rm -rf "$GKI_DIR/system_dlkm"
   mkdir -p "$GKI_DIR/system_dlkm"
   tar -xzf "$GKI_DIR/system_dlkm_staging_archive.tar.gz" -C "$GKI_DIR/system_dlkm"

@@ -24,6 +24,7 @@ typedef uint32_t u32;
 #define GFP_KERNEL 0
 #define pr_notice(fmt, ...) do { } while (0)
 #define pr_warn(fmt, ...) do { } while (0)
+#define dev_warn(d, fmt, ...) do { (void)(d); } while (0)
 
 static inline bool IS_ERR(const void *p) { return (uintptr_t)p >= (uintptr_t)-4095; }
 static inline long PTR_ERR(const void *p) { return (long)(intptr_t)p; }
@@ -143,6 +144,9 @@ static struct {
 	u8 eta_reg08;
 	int eta_io_err;
 	int eta_ws_events;
+	bool eta_otg_hw;
+	int eta_otg_calls;
+	int eta_otg_err;
 	struct power_supply fake_chr_psy;
 	struct wakeup_source fake_chr_ws;
 } sim;
@@ -240,6 +244,8 @@ struct eta6965_device {
 	struct charger_device *chg_dev;
 	bool suspended;
 	bool notify_on_resume;
+	bool otg_pending;
+	bool otg_desired;
 	bool suspend_reg08_valid;
 	u8 suspend_reg08;
 	struct wakeup_source *ws;
@@ -267,6 +273,33 @@ static int mindone_eta_io_read(void *ctx, u8 reg, u8 *val)
 	if (sim.eta_io_err) return sim.eta_io_err;
 	*val = sim.eta_reg08;
 	return 0;
+}
+
+enum {
+	ETA_OP_ENABLE_OTG = 1,
+	ETA_OP_IS_OTG_ENABLED = 2,
+};
+
+static int eta6965_logic(struct eta6965_device *eta, u32 op, u32 arg, u32 *out)
+{
+	int ret = 0;
+
+	mutex_lock(&eta->lock);
+	if (READ_ONCE(eta->suspended)) {
+		ret = -ENODATA;
+	} else if (op == ETA_OP_ENABLE_OTG) {
+		sim.eta_otg_calls++;
+		if (sim.eta_otg_err)
+			ret = sim.eta_otg_err;
+		else
+			sim.eta_otg_hw = arg != 0;
+	} else if (op == ETA_OP_IS_OTG_ENABLED) {
+		*out = sim.eta_otg_hw ? 1 : 0;
+	} else {
+		ret = -EINVAL;
+	}
+	mutex_unlock(&eta->lock);
+	return ret;
 }
 
 static int eta6965_psy_read_property(struct eta6965_device *eta, enum power_supply_property prop, int *val)

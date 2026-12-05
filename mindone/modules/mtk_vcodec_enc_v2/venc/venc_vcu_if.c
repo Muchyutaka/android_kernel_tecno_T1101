@@ -630,7 +630,7 @@ int vcu_enc_set_param(struct venc_vcu_inst *vcu,
 		break;
 	case VENC_SET_PARAM_GOP_SIZE:
 		out.data_item = 1;
-		out.data[0] = enc_param->gop_size;
+		out.data[0] = enc_param->gop_size ? enc_param->gop_size : ~0U;
 		break;
 	case VENC_SET_PARAM_INTRA_PERIOD:
 		out.data_item = 1;

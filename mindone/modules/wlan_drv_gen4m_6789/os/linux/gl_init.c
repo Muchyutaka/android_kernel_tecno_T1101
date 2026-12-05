@@ -1609,21 +1609,8 @@ int wlanDoIOCTL(struct net_device *prDev,
 		return -EINVAL;
 	}
 
-	if ((i4Cmd >= SIOCIWFIRST) && (i4Cmd < SIOCIWFIRSTPRIV)) {
-		/* 0x8B00 ~ 0x8BDF, wireless extension region */
-		ret = wext_support_ioctl(prDev, prIfReq, i4Cmd);
-	} else if ((i4Cmd >= SIOCIWFIRSTPRIV)
-		   && (i4Cmd < SIOCIWLASTPRIV)) {
-		/* 0x8BE0 ~ 0x8BFF, private ioctl region */
-		ret = priv_support_ioctl(prDev, prIfReq, i4Cmd);
-	} else if (i4Cmd == SIOCDEVPRIVATE + 1) {
-#ifdef CFG_ANDROID_AOSP_PRIV_CMD
+	if (i4Cmd == SIOCDEVPRIVATE + 1) {
 		ret = android_private_support_driver_cmd(prDev, prIfReq, i4Cmd);
-#else
-		ret = priv_support_driver_cmd(prDev, prIfReq, i4Cmd);
-#endif /* CFG_ANDROID_AOSP_PRIV_CMD */
-	}  else if (i4Cmd == SIOCDEVPRIVATE + 2) {
-		ret = priv_support_ioctl(prDev, prIfReq, i4Cmd);
 	} else {
 		DBGLOG(INIT, WARN, "Unexpected ioctl command: 0x%04x\n",
 		       i4Cmd);
@@ -1765,8 +1752,8 @@ int wlanSyncMulticastList(struct net_device *prDev)
 		return -EIO;
 	}
 
-	if (u4PacketFilter & PARAM_PACKET_FILTER_MULTICAST) {
-		/* Prepare multicast address list */
+	if ((u4PacketFilter & PARAM_PACKET_FILTER_MULTICAST) &&
+	    !prGlueInfo->fgIsInSuspendMode) {
 		struct netdev_hw_addr *ha;
 		uint8_t *prMCAddrList = NULL;
 		uint32_t i = 0;
@@ -1775,6 +1762,10 @@ int wlanSyncMulticastList(struct net_device *prDev)
 		if (g_u4HaltFlag) {
 			up(&g_halt_sem);
 			return -ESHUTDOWN;
+		}
+		if (prGlueInfo->fgIsInSuspendMode) {
+			up(&g_halt_sem);
+			return 0;
 		}
 
 		prMCAddrList = kalMemAlloc(MAX_NUM_GROUP_ADDR * ETH_ALEN,
@@ -2865,11 +2856,7 @@ static void wlanCreateWirelessDevice(void)
 #ifdef CONFIG_CFG80211_WEXT
 	/* 4 <1.5> Use wireless extension to replace IOCTL */
 
-#if CFG_ENABLE_UNIFY_WIPHY
 	prWiphy->wext = NULL;
-#else
-	prWiphy->wext = &wext_handler_def;
-#endif
 #endif
 	/* initialize semaphore for halt control */
 	sema_init(&g_halt_sem, 1);
@@ -3221,10 +3208,6 @@ struct wireless_dev *wlanNetCreate(void *pvData,
 			NIC_TX_DESC_AND_PADDING_LENGTH +
 			prChipInfo->txd_append_size;
 		prDevHandler->netdev_ops = &wlan_netdev_ops;
-#ifdef CONFIG_WIRELESS_EXT
-		prDevHandler->wireless_handlers =
-			&wext_handler_def;
-#endif
 		netif_carrier_off(prDevHandler);
 		netif_tx_stop_all_queues(prDevHandler);
 		kalResetStats(prDevHandler);

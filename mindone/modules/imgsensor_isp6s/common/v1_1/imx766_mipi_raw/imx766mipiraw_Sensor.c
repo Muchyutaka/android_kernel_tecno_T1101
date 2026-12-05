@@ -192,7 +192,7 @@ static struct imgsensor_info_struct imgsensor_info = {
 	.ae_ispGain_delay_frame = 2,	/* isp gain delay frame for AE cycle */
 	.ihdr_support = 0,	/* 1, support; 0,not support */
 	.ihdr_le_firstline = 0,	/* 1,le first ; 0, se first */
-	.temperature_support = 0, /* 1, support; 0,not support */
+	.temperature_support = 1,
 	.sensor_mode_num = 8,	/* support sensor mode num */
 	.frame_time_delay_frame = 2,
 
@@ -741,7 +741,6 @@ static void set_max_framerate(UINT16 framerate, kal_bool min_framelength_en)
 #define MAX_CIT_LSHIFT 7
 static void write_shutter(kal_uint32 shutter, kal_bool gph)
 {
-	kal_uint16 realtime_fps = 0;
 	kal_uint16 l_shift = 0;
 	kal_uint32 max_shutter =
 		imgsensor_info.max_frame_length - imgsensor_info.margin;
@@ -750,17 +749,17 @@ static void write_shutter(kal_uint32 shutter, kal_bool gph)
 	if (imgsensor.current_scenario_id == MSDK_SCENARIO_ID_CUSTOM1)
 		shutter = shutter > 2 ? shutter - 2 : imgsensor_info.min_shutter;
 
-	shutter = round_up(shutter, 4);
-	if (shutter < imgsensor_info.min_shutter)
-		shutter = imgsensor_info.min_shutter;
-
 	if (shutter > max_shutter) {
 		for (l_shift = 1; l_shift < MAX_CIT_LSHIFT; l_shift++) {
 			if ((shutter >> l_shift) < max_shutter)
 				break;
 		}
-		shutter = min(shutter >> l_shift, max_shutter);
+		shutter = min(round_up(shutter >> l_shift, 4), max_shutter);
+	} else {
+		shutter = round_up(shutter, 4);
 	}
+	if (shutter < imgsensor_info.min_shutter)
+		shutter = imgsensor_info.min_shutter;
 
 	frame_length = imgsensor.min_frame_length;
 	if (shutter + imgsensor_info.margin > frame_length)
@@ -773,16 +772,7 @@ static void write_shutter(kal_uint32 shutter, kal_bool gph)
 
 	if (gph)
 		write_cmos_sensor_8(0x0104, 0x01);
-	realtime_fps = imgsensor.pclk / imgsensor.line_length * 10
-			/ imgsensor.frame_length;
-	if (imgsensor.autoflicker_en &&
-	    realtime_fps >= 297 && realtime_fps <= 305)
-		set_max_framerate(296, 0);
-	else if (imgsensor.autoflicker_en &&
-		 realtime_fps >= 147 && realtime_fps <= 150)
-		set_max_framerate(146, 0);
-	else
-		write_frame_len(imgsensor.frame_length);
+	write_frame_len(imgsensor.frame_length);
 
 	imx766_write_lshift(l_shift);
 	if (l_shift) {
@@ -859,7 +849,6 @@ static void set_shutter_frame_length(
 				kal_bool auto_extend_en)
 {
 	unsigned long flags;
-	kal_uint16 realtime_fps = 0;
 	kal_uint16 l_shift = 0;
 	kal_uint32 min_frame_length = imx766_mode_min_frame_length();
 	kal_uint32 max_shutter =
@@ -871,21 +860,23 @@ static void set_shutter_frame_length(
 
 	if (imgsensor.current_scenario_id == MSDK_SCENARIO_ID_CUSTOM1)
 		shutter = shutter > 2 ? shutter - 2 : imgsensor_info.min_shutter;
-	shutter = round_up(shutter, 4);
-	if (shutter < imgsensor_info.min_shutter)
-		shutter = imgsensor_info.min_shutter;
-
 	if (shutter > max_shutter) {
 		for (l_shift = 1; l_shift < MAX_CIT_LSHIFT; l_shift++) {
 			if ((shutter >> l_shift) < max_shutter)
 				break;
 		}
-		shutter = min(shutter >> l_shift, max_shutter);
+		shutter = min(round_up(shutter >> l_shift, 4), max_shutter);
+	} else {
+		shutter = round_up(shutter, 4);
 	}
+	if (shutter < imgsensor_info.min_shutter)
+		shutter = imgsensor_info.min_shutter;
 
 	spin_lock(&imgsensor_drv_lock);
 	if (frame_length > 1)
 		imgsensor.frame_length = max(frame_length, min_frame_length);
+	else
+		imgsensor.frame_length = min_frame_length;
 	if (shutter + imgsensor_info.margin > imgsensor.frame_length) {
 		if (auto_extend_en)
 			imgsensor.frame_length = shutter + imgsensor_info.margin;
@@ -897,18 +888,14 @@ static void set_shutter_frame_length(
 	spin_unlock(&imgsensor_drv_lock);
 
 	write_cmos_sensor_8(0x0104, 0x01);
-	realtime_fps = imgsensor.pclk / imgsensor.line_length * 10
-			/ imgsensor.frame_length;
-	if (imgsensor.autoflicker_en &&
-	    realtime_fps >= 297 && realtime_fps <= 305)
-		set_max_framerate(296, 0);
-	else if (imgsensor.autoflicker_en &&
-		 realtime_fps >= 147 && realtime_fps <= 150)
-		set_max_framerate(146, 0);
-	else
-		write_frame_len(imgsensor.frame_length);
+	write_frame_len(imgsensor.frame_length);
 
 	imx766_write_lshift(l_shift);
+	if (l_shift) {
+		imgsensor.ae_frm_mode.frame_mode_1 = IMGSENSOR_AE_MODE_SE;
+		imgsensor.ae_frm_mode.frame_mode_2 = IMGSENSOR_AE_MODE_SE;
+	}
+	imgsensor.current_ae_effective_frame = 2;
 	imx766_write_auto_extend(auto_extend_en ? 1 : 0);
 	write_cmos_sensor_16(0x0202, shutter);
 	write_cmos_sensor_8(0x0104, 0x00);
@@ -3658,7 +3645,6 @@ static int hs_video_setting(void)
 
 static void hdr_write_tri_shutter_w_gph(kal_uint16 le, kal_uint16 me, kal_uint16 se, kal_bool gph)
 {
-	kal_uint16 realtime_fps = 0;
 	kal_uint16 exposure_cnt = 0;
 
 	if (le)
@@ -3697,16 +3683,7 @@ static void hdr_write_tri_shutter_w_gph(kal_uint16 le, kal_uint16 me, kal_uint16
 	if (gph)
 		write_cmos_sensor_8(0x0104, 0x01);
 
-	if (imgsensor.autoflicker_en) {
-		realtime_fps =
-			imgsensor.pclk / imgsensor.line_length * 10 /
-			imgsensor.frame_length;
-		if (realtime_fps >= 297 && realtime_fps <= 305)
-			set_max_framerate(296, 0);
-		else if (realtime_fps >= 147 && realtime_fps <= 150)
-			set_max_framerate(146, 0);
-	}
-	// write_frame_len(imgsensor.frame_length);
+	write_frame_len(imgsensor.frame_length);
 
 	/* Long exposure */
 	write_cmos_sensor_8(0x0202, (le >> 8) & 0xFF);
@@ -4134,18 +4111,19 @@ static kal_uint32 get_imgsensor_id(UINT32 *sensor_id)
  * GLOBALS AFFECTED
  *
  *************************************************************************/
+extern bool imgsensor_hw_consume_warm_reopen(void);
+
 static kal_uint32 open(void)
 {
 	kal_uint8 i = 0;
 	kal_uint8 retry = 2;
 	kal_uint16 sensor_id = 0;
+	bool warm_reopen = imgsensor_hw_consume_warm_reopen();
 
 	imx766_dol_en = 0;
 	imx766_dol_mode = 0;
+	qsc_flag = 0;
 
-	/*sensor have two i2c address 0x6c 0x6d & 0x21 0x20,
-	 *we should detect the module used i2c address
-	 */
 	while (imgsensor_info.i2c_addr_table[i] != 0xff) {
 		spin_lock(&imgsensor_drv_lock);
 		imgsensor.i2c_write_id = imgsensor_info.i2c_addr_table[i];
@@ -4170,9 +4148,12 @@ static kal_uint32 open(void)
 	if (imgsensor_info.sensor_id != sensor_id)
 		return ERROR_SENSOR_CONNECT_FAIL;
 
-	/* initail sequence write in  */
-	if (sensor_init() < 0)
+	if (warm_reopen && read_cmos_sensor_8(0x32D2) == 0x01) {
+		write_cmos_sensor_8(0x0100, 0x00);
+		qsc_flag = 1;
+	} else if (sensor_init() < 0) {
 		return ERROR_SENSOR_CONNECT_FAIL;
+	}
 
 	spin_lock(&imgsensor_drv_lock);
 
@@ -4679,12 +4660,7 @@ static kal_uint32 set_video_mode(UINT16 framerate)
 		/* Dynamic frame rate */
 		return ERROR_NONE;
 	spin_lock(&imgsensor_drv_lock);
-	if ((framerate == 300) && (imgsensor.autoflicker_en == KAL_TRUE))
-		imgsensor.current_fps = 296;
-	else if ((framerate == 150) && (imgsensor.autoflicker_en == KAL_TRUE))
-		imgsensor.current_fps = 146;
-	else
-		imgsensor.current_fps = framerate;
+	imgsensor.current_fps = framerate;
 	spin_unlock(&imgsensor_drv_lock);
 	write_cmos_sensor_8(0x0104, 0x01);
 	set_max_framerate(imgsensor.current_fps, 1);
@@ -4759,7 +4735,7 @@ static kal_uint32 set_max_framerate_by_scenario(
 	imgsensor.frame_length = mode->framelength + imgsensor.dummy_line;
 	imgsensor.min_frame_length = imgsensor.frame_length;
 	spin_unlock(&imgsensor_drv_lock);
-	if (imgsensor.frame_length > imgsensor.shutter) {
+	if (imgsensor.frame_length > imgsensor.shutter + imgsensor_info.margin) {
 		write_cmos_sensor_8(0x0104, 0x01);
 		set_dummy();
 		write_cmos_sensor_8(0x0104, 0x00);
@@ -5893,7 +5869,7 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM feature_id,
 		break;
 	case SENSOR_FEATURE_GET_MIN_SHUTTER_BY_SCENARIO:
 		*(feature_data + 1) = imgsensor_info.min_shutter;
-		*(feature_data + 2) = 24; // 2/3 exp do not have to round up
+		*(feature_data + 2) = 4;
 		break;
 	case SENSOR_FEATURE_GET_OFFSET_TO_START_OF_EXPOSURE:
 		*(MUINT32 *)(uintptr_t)(*(feature_data + 1)) = 3000000;

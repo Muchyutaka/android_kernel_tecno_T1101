@@ -19,6 +19,9 @@
 #include <linux/idr.h>
 #include <linux/dma-mapping.h>
 #include <linux/time.h>
+#include <linux/pm_domain.h>
+#include <linux/suspend.h>
+#include <linux/usb/quirks.h>
 
 #include <linux/usb/usb_phy_generic.h>
 #include <linux/mfd/syscon.h>
@@ -73,6 +76,12 @@ module_param(musb_host_db_workaround2, bool, 0644);
 module_param(musb_host_db_delay_ns, long, 0644);
 module_param(musb_host_db_workaround_cnt, long, 0644);
 module_param(mtk_host_audio_free_ep_udelay, int, 0644);
+static bool host_defer_resume = true;
+module_param(host_defer_resume, bool, 0644);
+static unsigned long host_defer_resume_count;
+module_param(host_defer_resume_count, ulong, 0444);
+static unsigned long host_full_resume_count;
+module_param(host_full_resume_count, ulong, 0444);
 
 #if IS_ENABLED(CONFIG_MTK_MUSB_QMU_SUPPORT)
 int mtk_host_qmu_concurrent = 1;
@@ -703,13 +712,14 @@ static irqreturn_t musb_stage0_irq(struct musb *musb, u8 int_usb, u8 devctl)
 				 */
 
 				power = musb_readb(musb->mregs, MUSB_POWER);
-				if (power & MUSB_POWER_SUSPENDM) {
-					/* spurious */
+				if ((power & MUSB_POWER_SUSPENDM) &&
+				    (int_usb & MUSB_INTR_SUSPEND)) {
 					musb->int_usb &= ~MUSB_INTR_SUSPEND;
 					DBG(2, "Spurious SUSPENDM\n");
 					break;
 				}
 
+				musb->defer_usb_resume = false;
 				power &= ~MUSB_POWER_SUSPENDM;
 				musb_writeb(mbase, MUSB_POWER,
 						power | MUSB_POWER_RESUME);
@@ -737,7 +747,7 @@ static irqreturn_t musb_stage0_irq(struct musb *musb, u8 int_usb, u8 devctl)
 		} else {
 			switch (musb->xceiv->otg->state) {
 			case OTG_STATE_A_SUSPEND:
-				/* possibly DISCONNECT is upcoming */
+				musb->defer_usb_resume = false;
 				musb->xceiv->otg->state = OTG_STATE_A_HOST;
 				usb_hcd_resume_root_hub(musb_to_hcd(musb));
 				break;
@@ -979,6 +989,7 @@ static irqreturn_t musb_stage0_irq(struct musb *musb, u8 int_usb, u8 devctl)
 				otg_state_string(musb->xceiv->otg->state));
 
 		handled = IRQ_HANDLED;
+		musb->defer_usb_resume = false;
 		musb->is_active = 1;
 
 		musb->ep0_stage = MUSB_EP0_START;
@@ -1067,6 +1078,7 @@ b_host:
 				otg_state_string(musb->xceiv->otg->state),
 				MUSB_MODE(musb), devctl);
 		handled = IRQ_HANDLED;
+		musb->defer_usb_resume = false;
 		musb->is_active = 0;
 #if IS_ENABLED(CONFIG_MTK_MUSB_QMU_SUPPORT)
 		musb_disable_q_all(musb);
@@ -1304,7 +1316,7 @@ void musb_start(struct musb *musb)
 
 		if (musb_speed)
 			val |= MUSB_POWER_HSENAB;
-		if (musb->softconnect) {
+		if (!musb->is_host && musb->softconnect) {
 			DBG(0, "add softconn\n");
 			val |= MUSB_POWER_SOFTCONN;
 		}
@@ -2336,6 +2348,7 @@ static void musb_free(struct musb *musb)
 	 * cleanup after everything's been de-activated.
 	 */
 
+	musb_usb_pm_unregister(musb);
 #if IS_ENABLED(CONFIG_SYSFS)
 	sysfs_remove_group(&musb->controller->kobj, &musb_attr_group);
 #endif
@@ -2754,9 +2767,422 @@ bool usb_pre_clock(bool enable)
 	return 0;
 }
 
+#define MT6789_SPM_WAKEUP_STA		0x138
+#define MT6789_SPM_BK_WAKE_EVENT	0x634
+#define MT6789_R12_USB_WAKE_MASK	(BIT(14) | BIT(15))
+
+static void mt_usb_spm_init(struct musb *musb)
+{
+	struct device_node *sleep_np;
+
+	sleep_np = of_find_compatible_node(NULL, NULL, "mediatek,sleep");
+	if (!sleep_np)
+		return;
+
+	musb->spm_base = of_iomap(sleep_np, 0);
+	musb->spm_irq = of_irq_get(sleep_np, 0);
+	of_node_put(sleep_np);
+	if (musb->spm_irq < 0)
+		musb->spm_irq = 0;
+}
+
+static void mt_usb_spm_exit(struct musb *musb)
+{
+	if (musb->spm_base) {
+		iounmap(musb->spm_base);
+		musb->spm_base = NULL;
+	}
+	musb->spm_irq = 0;
+}
+
+static bool musb_spm_usb_wakeup_pending(struct musb *musb)
+{
+	u32 bk_event;
+	u32 wake_sta;
+
+	if (!musb->spm_base)
+		return false;
+
+	bk_event = readl(musb->spm_base + MT6789_SPM_BK_WAKE_EVENT);
+	wake_sta = readl(musb->spm_base + MT6789_SPM_WAKEUP_STA);
+	return ((bk_event | wake_sta) & MT6789_R12_USB_WAKE_MASK) != 0;
+}
+
+static bool musb_can_defer_host_resume(struct musb *musb, unsigned int wake_irq)
+{
+	struct usb_hcd *hcd;
+	u8 devctl;
+	u8 power;
+	u8 opstate;
+	u8 int_usb;
+
+	if (!musb->spm_base || musb->spm_irq <= 0)
+		return false;
+	if (wake_irq == 0 || wake_irq == (unsigned int)musb->spm_irq)
+		return false;
+	if (musb->nIrq > 0 && wake_irq == (unsigned int)musb->nIrq)
+		return false;
+	if (!musb->xceiv || !musb->xceiv->otg ||
+	    musb->xceiv->otg->state != OTG_STATE_A_SUSPEND)
+		return false;
+	if (!(musb->port1_status & USB_PORT_STAT_CONNECTION))
+		return false;
+	if (!(musb->port1_status & USB_PORT_STAT_SUSPEND))
+		return false;
+	if (musb->port1_status & (MUSB_PORT_STAT_RESUME | 0xffff0000))
+		return false;
+
+	hcd = musb_to_hcd(musb);
+	if (!hcd || test_bit(HCD_FLAG_WAKEUP_PENDING, &hcd->flags))
+		return false;
+
+	devctl = musb_readb(musb->mregs, MUSB_DEVCTL);
+	if (!(devctl & MUSB_DEVCTL_HM) ||
+	    (devctl & MUSB_DEVCTL_VBUS) != MUSB_DEVCTL_VBUS)
+		return false;
+
+	power = musb_readb(musb->mregs, MUSB_POWER);
+	if (!(power & MUSB_POWER_SUSPENDM) || (power & MUSB_POWER_RESUME))
+		return false;
+
+	opstate = musb_readb(musb->mregs, MUSB_OPSTATE);
+	if (opstate == MUSB_OPSTATE_HOST_WAIT_DEV)
+		return false;
+
+	int_usb = musb_readb(musb->mregs, MUSB_INTRUSB);
+	if (int_usb & (MUSB_INTR_RESUME | MUSB_INTR_DISCONNECT |
+		       MUSB_INTR_CONNECT | MUSB_INTR_RESET |
+		       MUSB_INTR_SESSREQ | MUSB_INTR_VBUSERROR))
+		return false;
+
+	return true;
+}
+
+static bool musb_usb_interfaces_rpm_suspended(struct usb_device *udev)
+{
+	int i;
+
+	if (!udev->actconfig)
+		return true;
+
+	for (i = 0; i < udev->actconfig->desc.bNumInterfaces; i++) {
+		struct usb_interface *intf = udev->actconfig->interface[i];
+		int max_usage;
+
+		if (!intf)
+			continue;
+		if (intf->needs_binding)
+			return false;
+		if (!pm_runtime_status_suspended(&intf->dev))
+			return false;
+		max_usage = device_is_registered(&intf->dev) ? 1 : 0;
+		if (atomic_read(&intf->dev.power.usage_count) > max_usage)
+			return false;
+	}
+	return true;
+}
+
+static bool musb_usb_can_sync_rpm_suspended(struct usb_device *udev)
+{
+	int max_udev_usage;
+
+	if (udev->state != USB_STATE_SUSPENDED || udev->reset_resume)
+		return false;
+	if (!udev->do_remote_wakeup)
+		return false;
+	if (udev->parent) {
+		if (!udev->port_is_suspended || udev->maxchild > 0)
+			return false;
+		if (udev->quirks & USB_QUIRK_DISCONNECT_SUSPEND)
+			return false;
+	}
+	max_udev_usage = (device_is_registered(&udev->dev) ? 1 : 0) +
+			 (udev->dev.power.runtime_auto ? 0 : 1);
+	if (atomic_read(&udev->dev.power.usage_count) > max_udev_usage)
+		return false;
+	if (atomic_read(&udev->dev.power.child_count) != 0)
+		return false;
+	return musb_usb_interfaces_rpm_suspended(udev);
+}
+
+static bool musb_can_defer_tree(struct musb *musb, struct usb_device *rhdev)
+{
+	struct usb_hcd *hcd = musb_to_hcd(musb);
+	struct usb_device *child;
+	unsigned long flags;
+	bool hw_ok;
+	int port1;
+
+	spin_lock_irqsave(&musb->lock, flags);
+	hw_ok = musb->defer_usb_resume &&
+		is_host_active(musb) &&
+		musb->host_suspend &&
+		musb->xceiv && musb->xceiv->otg &&
+		musb->xceiv->otg->state == OTG_STATE_A_SUSPEND &&
+		(musb->port1_status & USB_PORT_STAT_CONNECTION) &&
+		(musb->port1_status & USB_PORT_STAT_SUSPEND) &&
+		!(musb->port1_status & (MUSB_PORT_STAT_RESUME | 0xffff0000)) &&
+		!test_bit(HCD_FLAG_WAKEUP_PENDING, &hcd->flags);
+	spin_unlock_irqrestore(&musb->lock, flags);
+
+	if (!hw_ok)
+		return false;
+	if (!pm_runtime_status_suspended(&rhdev->dev) ||
+	    !musb_usb_can_sync_rpm_suspended(rhdev))
+		return false;
+
+	usb_hub_for_each_child(rhdev, port1, child) {
+		if (!pm_runtime_status_suspended(&child->dev) ||
+		    !musb_usb_can_sync_rpm_suspended(child))
+			return false;
+	}
+	return true;
+}
+
+static int musb_usb_pm_prepare(struct device *dev)
+{
+	if (dev->type && dev->type->pm && dev->type->pm->prepare)
+		return dev->type->pm->prepare(dev);
+	return 0;
+}
+
+static void musb_usb_pm_complete(struct device *dev)
+{
+	struct usb_device *udev = to_usb_device(dev);
+	struct musb *musb = udev->bus ? hcd_to_musb(bus_to_hcd(udev->bus)) : NULL;
+
+	if (dev->type && dev->type->pm && dev->type->pm->complete)
+		dev->type->pm->complete(dev);
+
+	if (musb && !udev->parent) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&musb->lock, flags);
+		musb->defer_usb_resume = false;
+		musb->usb_resume_deferred = false;
+		spin_unlock_irqrestore(&musb->lock, flags);
+	}
+}
+
+static int musb_usb_pm_suspend(struct device *dev)
+{
+	struct usb_device *udev = to_usb_device(dev);
+	struct musb *musb = udev->bus ? hcd_to_musb(bus_to_hcd(udev->bus)) : NULL;
+	int ret = 0;
+
+	if (musb && !udev->parent) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&musb->lock, flags);
+		musb->defer_usb_resume = false;
+		musb->usb_resume_deferred = false;
+		spin_unlock_irqrestore(&musb->lock, flags);
+	}
+
+	if (dev->type && dev->type->pm && dev->type->pm->suspend)
+		ret = dev->type->pm->suspend(dev);
+
+	if (!ret && musb && host_defer_resume && musb->host_suspend &&
+	    is_host_active(musb) && !pm_runtime_status_suspended(dev) &&
+	    musb_usb_can_sync_rpm_suspended(udev)) {
+		pm_runtime_disable(dev);
+		pm_runtime_set_suspended(dev);
+		pm_runtime_enable(dev);
+	}
+	return ret;
+}
+
+static int musb_usb_pm_resume(struct device *dev)
+{
+	struct usb_device *udev = to_usb_device(dev);
+	struct musb *musb = udev->bus ? hcd_to_musb(bus_to_hcd(udev->bus)) : NULL;
+	unsigned long flags;
+
+	if (musb && !udev->parent) {
+		if (host_defer_resume && musb_can_defer_tree(musb, udev)) {
+			struct usb_hcd *hcd = musb_to_hcd(musb);
+			bool still_ok;
+
+			spin_lock_irqsave(&musb->lock, flags);
+			still_ok = musb->defer_usb_resume &&
+				   is_host_active(musb) &&
+				   musb->host_suspend &&
+				   !test_bit(HCD_FLAG_WAKEUP_PENDING, &hcd->flags);
+			if (still_ok) {
+				WRITE_ONCE(musb->usb_resume_deferred, true);
+				musb->defer_resume_count++;
+				host_defer_resume_count = musb->defer_resume_count;
+			}
+			spin_unlock_irqrestore(&musb->lock, flags);
+			if (still_ok)
+				return 0;
+		}
+		spin_lock_irqsave(&musb->lock, flags);
+		WRITE_ONCE(musb->usb_resume_deferred, false);
+		musb->defer_usb_resume = false;
+		musb->full_resume_count++;
+		host_full_resume_count = musb->full_resume_count;
+		spin_unlock_irqrestore(&musb->lock, flags);
+	} else if (musb && READ_ONCE(musb->usb_resume_deferred) &&
+		   !udev->reset_resume &&
+		   ((udev->state == USB_STATE_SUSPENDED &&
+		     pm_runtime_status_suspended(dev)) ||
+		    (udev->state != USB_STATE_SUSPENDED &&
+		     !pm_runtime_status_suspended(dev)))) {
+		return 0;
+	}
+
+	if (dev->type && dev->type->pm && dev->type->pm->resume)
+		return dev->type->pm->resume(dev);
+	return 0;
+}
+
+static int musb_usb_pm_freeze(struct device *dev)
+{
+	if (dev->type && dev->type->pm && dev->type->pm->freeze)
+		return dev->type->pm->freeze(dev);
+	return 0;
+}
+
+static int musb_usb_pm_thaw(struct device *dev)
+{
+	if (dev->type && dev->type->pm && dev->type->pm->thaw)
+		return dev->type->pm->thaw(dev);
+	return 0;
+}
+
+static int musb_usb_pm_poweroff(struct device *dev)
+{
+	if (dev->type && dev->type->pm && dev->type->pm->poweroff)
+		return dev->type->pm->poweroff(dev);
+	return 0;
+}
+
+static int musb_usb_pm_restore(struct device *dev)
+{
+	if (dev->type && dev->type->pm && dev->type->pm->restore)
+		return dev->type->pm->restore(dev);
+	return 0;
+}
+
+static int musb_usb_pm_runtime_suspend(struct device *dev)
+{
+	if (dev->type && dev->type->pm && dev->type->pm->runtime_suspend)
+		return dev->type->pm->runtime_suspend(dev);
+	return 0;
+}
+
+static int musb_usb_pm_runtime_resume(struct device *dev)
+{
+	if (dev->type && dev->type->pm && dev->type->pm->runtime_resume)
+		return dev->type->pm->runtime_resume(dev);
+	return 0;
+}
+
+static int musb_usb_pm_runtime_idle(struct device *dev)
+{
+	if (dev->type && dev->type->pm && dev->type->pm->runtime_idle)
+		return dev->type->pm->runtime_idle(dev);
+	return 0;
+}
+
+static struct dev_pm_domain musb_usb_pm_domain = {
+	.ops = {
+		.prepare = musb_usb_pm_prepare,
+		.complete = musb_usb_pm_complete,
+		.suspend = musb_usb_pm_suspend,
+		.resume = musb_usb_pm_resume,
+		.freeze = musb_usb_pm_freeze,
+		.thaw = musb_usb_pm_thaw,
+		.poweroff = musb_usb_pm_poweroff,
+		.restore = musb_usb_pm_restore,
+		.runtime_suspend = musb_usb_pm_runtime_suspend,
+		.runtime_resume = musb_usb_pm_runtime_resume,
+		.runtime_idle = musb_usb_pm_runtime_idle,
+	},
+};
+
+static int musb_usb_bus_notify(struct notifier_block *nb, unsigned long action,
+			       void *data)
+{
+	struct musb *musb = container_of(nb, struct musb, usb_bus_nb);
+	struct device *dev = data;
+	struct usb_device *udev;
+
+	if (!dev || dev->type != musb->usb_dev_type)
+		return NOTIFY_DONE;
+
+	udev = to_usb_device(dev);
+	if (udev->bus != &musb_to_hcd(musb)->self)
+		return NOTIFY_DONE;
+
+	if (action == BUS_NOTIFY_ADD_DEVICE) {
+		if (!dev->pm_domain)
+			dev_pm_domain_set(dev, &musb_usb_pm_domain);
+	} else if (action == BUS_NOTIFY_REMOVED_DEVICE) {
+		if (dev->pm_domain == &musb_usb_pm_domain)
+			dev_pm_domain_set(dev, NULL);
+	}
+	return NOTIFY_DONE;
+}
+
+void musb_usb_pm_register(struct musb *musb, struct usb_device *rhdev)
+{
+	if (!musb || !rhdev || !rhdev->dev.bus || !rhdev->dev.type)
+		return;
+	if (musb->usb_bus_nb_registered)
+		return;
+
+	musb->usb_bus = rhdev->dev.bus;
+	musb->usb_dev_type = rhdev->dev.type;
+	musb->usb_bus_nb.notifier_call = musb_usb_bus_notify;
+	if (bus_register_notifier(musb->usb_bus, &musb->usb_bus_nb) == 0) {
+		musb->usb_bus_nb_registered = true;
+		if (device_is_registered(&rhdev->dev)) {
+			device_lock(&rhdev->dev);
+			if (!device_is_bound(&rhdev->dev) && !rhdev->dev.pm_domain)
+				dev_pm_domain_set(&rhdev->dev, &musb_usb_pm_domain);
+			device_unlock(&rhdev->dev);
+		}
+	}
+}
+
+void musb_usb_pm_unregister(struct musb *musb)
+{
+	struct usb_hcd *hcd;
+
+	if (!musb || !musb->usb_bus_nb_registered)
+		return;
+
+	bus_unregister_notifier(musb->usb_bus, &musb->usb_bus_nb);
+	hcd = musb_to_hcd(musb);
+	if (hcd && hcd->self.root_hub) {
+		struct usb_device *rhdev = hcd->self.root_hub;
+		struct usb_device *child;
+		int port1;
+
+		usb_hub_for_each_child(rhdev, port1, child) {
+			device_lock(&child->dev);
+			if (child->dev.pm_domain == &musb_usb_pm_domain)
+				dev_pm_domain_set(&child->dev, NULL);
+			device_unlock(&child->dev);
+		}
+		device_lock(&rhdev->dev);
+		if (rhdev->dev.pm_domain == &musb_usb_pm_domain)
+			dev_pm_domain_set(&rhdev->dev, NULL);
+		device_unlock(&rhdev->dev);
+	}
+	musb->usb_bus_nb_registered = false;
+	musb->usb_bus = NULL;
+	musb->usb_dev_type = NULL;
+}
+
 static int musb_suspend_noirq(struct device *dev)
 {
 	struct musb *musb = dev_to_musb(dev);
+
+	musb->defer_usb_resume = false;
+	musb->usb_resume_deferred = false;
 
 	if (is_host_active(musb)) {
 		if (musb->host_suspend) {
@@ -2805,11 +3231,33 @@ static int musb_resume_noirq(struct device *dev)
 
 	if (is_host_active(musb)) {
 		if (musb->host_suspend) {
-			DBG(0, "host resume\n");
+			bool usb_spm_wake;
+			unsigned int wake_irq;
+
+			musb->defer_usb_resume = false;
 			usb_hal_dpidle_request(USB_DPIDLE_RESUME);
 			musb_platform_prepare_clk(musb);
 			musb_platform_enable_clk(musb);
+			usb_spm_wake = musb_spm_usb_wakeup_pending(musb);
+			wake_irq = pm_wakeup_irq();
 			musb_platform_disable_wakeup(musb);
+			if (usb_spm_wake) {
+				if (wake_irq == 0 ||
+				    (musb->spm_irq > 0 &&
+				     wake_irq == (unsigned int)musb->spm_irq)) {
+					struct usb_hcd *hcd = musb_to_hcd(musb);
+
+					if (hcd && hcd->self.root_hub)
+						pm_wakeup_dev_event(&hcd->self.root_hub->dev, 2000, false);
+				}
+				DBG(0, "host resume (usb spm wake, irq=%u)\n", wake_irq);
+			} else if (host_defer_resume &&
+				   musb_can_defer_host_resume(musb, wake_irq)) {
+				musb->defer_usb_resume = true;
+				DBG(1, "host resume deferred (irq=%u)\n", wake_irq);
+			} else {
+				DBG(0, "host resume (irq=%u)\n", wake_irq);
+			}
 		}
 		return 0;
 	}
@@ -3442,6 +3890,16 @@ static int mt_usb_wakeup_init(struct musb *musb)
 	DBG(0, "usb wakeup init successful");
 
 	return 0;
+}
+
+bool musb_host_can_wakeup(struct musb *musb)
+{
+	return musb && musb->host_suspend && uwk_vers != 0;
+}
+#else
+bool musb_host_can_wakeup(struct musb *musb)
+{
+	return false;
 }
 #endif
 
@@ -4520,6 +4978,7 @@ static int mt_usb_init(struct musb *musb)
 	/* enable host suspend mode */
 	uwk_vers = 0;
 	mt_usb_wakeup_init(musb);
+	mt_usb_spm_init(musb);
 	musb->host_suspend = true;
 	if (of_property_read_bool(node, "host-suspend-disable")) {
 		musb->host_suspend = false;
@@ -4559,6 +5018,7 @@ static int mt_usb_exit(struct musb *musb)
 	}
 #endif
 #if IS_ENABLED(CONFIG_USB_MTK_OTG)
+	mt_usb_spm_exit(musb);
 	mt_usb_otg_exit(musb);
 #endif
 	phy_power_off(glue->phy);

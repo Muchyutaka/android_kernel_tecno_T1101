@@ -249,6 +249,7 @@ void rxfilterDriverStart(struct ADAPTER *adapter)
 	spin_lock_irqsave(&adapter->rxfilter.lock, flags);
 	rxfilterDriverFinish(adapter, -ESHUTDOWN, 1);
 	rxfilter_reset(&adapter->rxfilter.control);
+	adapter->rxfilter.unsupported = 0;
 	adapter->rxfilter.live = 1;
 	spin_unlock_irqrestore(&adapter->rxfilter.lock, flags);
 }
@@ -277,6 +278,7 @@ void rxfilterDriverStop(struct ADAPTER *adapter)
 	spin_lock_irqsave(&adapter->rxfilter.lock, flags);
 	adapter->rxfilter.live = 0;
 	adapter->rxfilter.dirty = 0;
+	adapter->rxfilter.unsupported = 0;
 	rxfilterDriverFinish(adapter, -ESHUTDOWN, 1);
 	rxfilter_reset(&adapter->rxfilter.control);
 	spin_unlock_irqrestore(&adapter->rxfilter.lock, flags);
@@ -351,6 +353,7 @@ static int rxfilterDriverBegin(struct ADAPTER *adapter, unsigned int bss,
 		return -ENOMEM;
 	spin_lock_irqsave(&driver->lock, flags);
 	result = !driver->live || kalIsResetting() ? -ESHUTDOWN :
+		driver->unsupported ? -EOPNOTSUPP :
 		driver->owner ? -EBUSY : bss >= 4 ? -EINVAL :
 		!driver->cache.bss[bss].valid ? -ENODATA : 0;
 	if (!result && operation == -1) {
@@ -392,6 +395,10 @@ static int rxfilterDriverRelease(struct ADAPTER *adapter, u32 owner)
 	} else {
 		rxfilterDriverFinish(adapter, -ETIMEDOUT, 0);
 		result = driver->error;
+		if (result == -ETIMEDOUT && !driver->control.capable) {
+			driver->unsupported = 1;
+			result = -EOPNOTSUPP;
+		}
 		driver->owner = 0;
 	}
 	spin_unlock_irqrestore(&driver->lock, flags);
@@ -412,7 +419,7 @@ int rxfilterDriverApply(struct ADAPTER *adapter, unsigned int bss, int operation
 	result = rxfilterDriverBegin(adapter, bss, operation, &owner);
 	if (!result) {
 		wait_for_completion_timeout(&adapter->rxfilter.completion,
-			msecs_to_jiffies(2000));
+			msecs_to_jiffies(READ_ONCE(adapter->rxfilter.control.capable) ? 2000 : 500));
 		result = rxfilterDriverRelease(adapter, owner);
 	}
 	up(&g_halt_sem);

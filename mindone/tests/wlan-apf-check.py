@@ -13,10 +13,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = Path('mindone/modules/wlan_drv_gen4m_6789')
 PATHS = [MODULE / 'os/linux/gl_vendor.c', MODULE / 'nic/nic_cmd_event.c']
-CASES = [('set', n, 0, 'valid') for n in (0, 1, 568, 1487, 1488, 1489, 2048)]
-CASES += [('set', n, -22, 'valid') for n in (2049, 3500)]
+CASES = [('set', n, 0, 'valid') for n in (0, 1, 568, 1487, 1488, 1489, 2048, 2976, 2977, 4096)]
+CASES += [('set', n, -22, 'valid') for n in (4097, 5000)]
 CASES += [('set', 568, -22, mode) for mode in ('shortheader', 'truncatedattr', 'wrongtype')]
 CASES += [('set', 2048, -14, mode) for mode in ('fail1', 'fail2')]
+CASES += [('set', 4096, -14, 'fail3')]
 CASES += [('read', n, 0, 'valid') for n in (1, 568, 1488, 1489, 2048)]
 CASES += [('read', 568, 0, 'count0'), ('read', 2048, 0, 'consumerbound')]
 CASES += [('read', 0, -14, 'valid')]
@@ -27,15 +28,12 @@ CASES += [('read', 2048, -14, mode) for mode in ('count0', 'count1', 'secondseq'
 CASES += [('producer', 568, 0, 'valid'), ('producer', 568, 0, 'nonoid')]
 CASES += [('producer', 568, 1, mode) for mode in ('shortout', 'nullout')]
 CASES += [('producer', 568, 2, mode) for mode in ('zerototal', 'zerobuf', 'firstsize', 'buftotal', 'firstseq')]
-CASES = [(kind, size, -14 if kind == 'read' and size < 2048 and expected == 0 else expected, mode)
+CASES = [(kind, size, -14 if kind == 'read' and size < 4096 and expected == 0 else expected, mode)
          for kind, size, expected, mode in CASES]
-CASES += [('read', 2048, 0, mode) for mode in ('allzero', 'allzero+consumerbound')]
 CASES += [('read', 4096, 0, mode) for mode in ('valid', 'allzero', 'consumerbound', 'allzero+consumerbound')]
-CASES += [('read', 3000, 0, 'valid')]
-CASES += [('read', 4097, -14, 'valid'), ('read', 4097, -14, 'bigtotal'), ('read', 5000, -14, 'valid')]
-CASES += [('read', 4096, -14, mode) for mode in ('firstseq', 'firstsize', 'truncated', 'secondseq', 'secondtotal', 'secondcount', 'thirdseq', 'thirdtotal', 'thirdcount', 'fail3')]
-CASES += [('read', size, -14, 'valid') for size in (376, 1487, 2047)]
-CASES += [('read', 2048, -14, mode) for mode in ('firstseq', 'firstsize', 'truncated')]
+CASES += [('read', size, -14, 'valid') for size in (376, 1487, 2047, 2048, 3000, 4095, 4097, 5000)]
+CASES += [('read', 4097, -14, 'bigtotal')]
+CASES += [('read', 4096, -14, mode) for mode in ('firstseq', 'firstsize', 'truncated', 'secondseq', 'secondtotal', 'secondcount', 'thirdseq', 'thirdtotal', 'thirdcount', 'fail3', 'count0', 'count1')]
 
 
 def stripped(source):
@@ -59,13 +57,14 @@ def abi():
     header = (include / 'wlan_lib.h').read_text()
     size = int(re.search(r'#define PKT_OFLD_BUF_SIZE\s+(\d+)', header)[1])
     vendor = (ROOT / MODULE / 'os/linux/include/gl_vendor.h').read_text()
+    version = int(re.search(r'#define APF_VERSION\s+(\d+)', vendor)[1])
     maximum = int(re.search(r'#define APF_MAX_PROGRAM_LEN\s+(\d+)', vendor)[1])
     fw_maximum = int(re.search(r'#define APF_FW_MAX_PROGRAM_LEN\s+(\d+)', vendor)[1])
     declarations = []
     for path, name in [('wlan_oid.h', 'PARAM_OFLD_INFO'), ('nic_cmd_event.h', 'CMD_OFLD_INFO')]:
         source = stripped((include / path).read_text())
         declarations.append(re.search(r'struct ' + name + r'\s*\{[^}]+\};', source)[0])
-    assert size == 1488 and maximum == 2048 and fw_maximum == 4096
+    assert size == 1488 and version == 6100 and maximum == 4096 and fw_maximum == 4096
     return (f'#define PKT_OFLD_BUF_SIZE {size}\n#define APF_MAX_PROGRAM_LEN {maximum}\n'
             f'#define APF_FW_MAX_PROGRAM_LEN {fw_maximum}\n' + '\n'.join(declarations))
 
@@ -104,23 +103,25 @@ def main():
             assert result.returncode == 0, (case, result.stdout, result.stderr)
         print(f'PASS {len(CASES)} exact-source ASan/UBSan bounds, wire, producer and cleanup cases')
         mutants = [
-            ('program-cap', 0, 'if (u4ProgLen > APF_MAX_PROGRAM_LEN)', 'if (0)', ('set', 2049, -22, 'valid')),
+            ('program-cap', 0, 'if (u4ProgLen > APF_MAX_PROGRAM_LEN)', 'if (0)', ('set', 4097, -22, 'valid')),
+            ('enable-v2-op', 0, 'rInfo.ucOp = PKT_OFLD_OP_ENABLE_V2;', 'rInfo.ucOp = PKT_OFLD_OP_ENABLE;', ('set', 568, 0, 'valid')),
+            ('disable-empty-op', 0, 'rInfo.ucOp = PKT_OFLD_OP_DISABLE;', 'rInfo.ucOp = PKT_OFLD_OP_ENABLE_V2;', ('set', 0, 0, 'valid')),
             ('netlink-header', 0, 'if (!nla_ok(attr, data_len))', 'if (0)', ('set', 568, -22, 'shortheader')),
-            ('read-capacity', 0, 'u4ProgLen < APF_MAX_PROGRAM_LEN ||', '0 ||', ('read', 568, -14, 'valid')),
-            ('read-capacity-weakened', 0, 'u4ProgLen < APF_MAX_PROGRAM_LEN ||', 'u4ProgLen < 568 ||', ('read', 568, -14, 'valid')),
+            ('read-capacity', 0, 'u4ProgLen < APF_MAX_PROGRAM_LEN ||', '0 ||', ('read', 2048, -14, 'valid')),
+            ('read-capacity-weakened', 0, 'u4ProgLen < APF_MAX_PROGRAM_LEN ||', 'u4ProgLen < 2048 ||', ('read', 2048, -14, 'valid')),
             ('read-fw-cap', 0, 'u4ProgLen > APF_FW_MAX_PROGRAM_LEN ||', '0 ||', ('read', 4097, -14, 'valid')),
-            ('query-sequence', 0, 'rInfo.ucFragSeq != ucCurrSeq ||', '0 ||', ('read', 2048, -14, 'firstseq')),
-            ('query-fragment-size', 0, 'rInfo.u4BufLen > PKT_OFLD_BUF_SIZE ||', '0 ||', ('read', 2048, -14, 'firstsize')),
-            ('query-total-stability', 0, 'rInfo.u4TotalLen != u4ProgLen', '0', ('read', 2048, -14, 'secondtotal')),
-            ('query-count-stability', 0, 'rInfo.ucFragNum != ucFragNum ||', '0 ||', ('read', 2048, -14, 'secondcount')),
-            ('query-completion', 0, 'if (u4RecvLen != u4ProgLen)', 'if (0)', ('read', 2048, -14, 'truncated')),
+            ('query-sequence', 0, 'rInfo.ucFragSeq != ucCurrSeq ||', '0 ||', ('read', 4096, -14, 'firstseq')),
+            ('query-fragment-size', 0, 'rInfo.u4BufLen > PKT_OFLD_BUF_SIZE ||', '0 ||', ('read', 4096, -14, 'firstsize')),
+            ('query-total-stability', 0, 'rInfo.u4TotalLen != u4ProgLen', '0', ('read', 4096, -14, 'secondtotal')),
+            ('query-count-stability', 0, 'rInfo.ucFragNum != ucFragNum ||', '0 ||', ('read', 4096, -14, 'secondcount')),
+            ('query-completion', 0, 'if (u4RecvLen != u4ProgLen)', 'if (0)', ('read', 4096, -14, 'truncated')),
             ('producer-length', 1, 'prCmdInfo->u4InformationBufferLength <', '0 && prCmdInfo->u4InformationBufferLength <', ('producer', 568, 1, 'shortout')),
             ('producer-status', 1, 'WLAN_STATUS_INVALID_DATA', 'WLAN_STATUS_SUCCESS', ('producer', 568, 2, 'zerobuf')),
             ('producer-sequence', 1, 'prCmdOfldInfo->ucFragSeq != prParamOfldInfo->ucFragSeq', '0', ('producer', 568, 2, 'firstseq')),
         ]
         for name, index, old, new, case in mutants:
             mutated = sources.copy()
-            target = 'nicCmdEventQueryOfldInfo' if index==1 else ('mtk_cfg80211_vendor_set_packet_filter' if name in ('program-cap','netlink-header') else 'mtk_cfg80211_vendor_read_packet_filter')
+            target = 'nicCmdEventQueryOfldInfo' if index==1 else ('mtk_cfg80211_vendor_set_packet_filter' if name in ('program-cap','enable-v2-op','disable-empty-op','netlink-header') else 'mtk_cfg80211_vendor_read_packet_filter')
             extracted = function(mutated[index],target)
             assert extracted.count(old) == 1, name
             mutated[index] = stripped(mutated[index]).replace(extracted,extracted.replace(old,new,1),1)

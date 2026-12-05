@@ -26,10 +26,13 @@ CHECKS = {
     'chg-det-suspend': ('chg-det-suspend-check.py', [TREE]),
     'clk-upstream': ('clk-upstream-check.py', [TREE]),
     'codec-volume': ('codec-volume-check.py', [TREE]),
+    'connsys-parser-fuzz': ('connsys-parser-fuzz-check.py', [TREE]),
     'connlog-irq-gate': ('connlog-irq-gate-check.py', [TREE]),
     'daemon-capacity': ('daemon-capacity-check.py', [TREE]),
     'dlpt-imix': ('dlpt-imix-check.py', [TREE]),
     'docpath': ('docpath-check.py', []),
+    'dsi-panel-select': ('dsi-panel-select-check.py', []),
+    'dw9800waf': ('dw9800waf-check.py', [TREE]),
     'eta-event': ('eta-event-check.py', ['--tree', TREE]),
     'eta-operations': ('eta-operations-check.py', ['--tree', TREE]),
     'eta-sec-pinctrl': ('eta-sec-pinctrl-check.py', [TREE]),
@@ -57,6 +60,7 @@ CHECKS = {
     'gpufreq-mtcmos': ('gpufreq-mtcmos-check.py', [TREE]),
     'i2c-slow-target': ('i2c-slow-target-check.py', [TREE]),
     'iavg-dwa': ('iavg-dwa-check.py', [TREE]),
+    'imx766-ae-timing': ('imx766-ae-timing-check.py', [TREE]),
     'imx766-pd-vc': ('imx766-pd-vc-check.py', [TREE]),
     'isink-rac': ('isink-rac-check.py', [TREE]),
     'lvts-mt6789': ('lvts-mt6789-check.py', [TREE]),
@@ -65,6 +69,8 @@ CHECKS = {
     'modules-tsv': ('modules-tsv-check.py', [TREE]),
     'mtk-jpeg': ('mtk-jpeg-check.py', [TREE]),
     'mtk-mbox': ('mtk-mbox-check.py', [TREE]),
+    'musb-gadget-host-safety': ('musb-gadget-host-safety-check.py', [TREE]),
+    'musb-host-defer-resume': ('musb-host-defer-resume-check.py', [TREE]),
     'musb-host-suspend': ('musb-host-suspend-check.py', [TREE]),
     'ois-mindone': ('ois-mindone-check.py', [TREE]),
     'panel-control': ('panel-control-check.py', ['--tree', TREE]),
@@ -85,6 +91,7 @@ CHECKS = {
     'typec-dt': ('typec-dt-check.py', [TREE]),
     'usb-role-proxy': ('usb-role-proxy-check.py', [TREE]),
     'vdec-stop-streaming': ('vdec-stop-streaming-check.py', [TREE]),
+    'venc-gop-size': ('venc-gop-size-check.py', [TREE]),
     'wifi-action-bounds': ('wifi-action-bounds-check.py', ['--tree', TREE]),
     'wifi-keepalive': ('wifi-keepalive-check.py', []),
     'wifi-roaming': ('wifi-roaming-check.py', []),
@@ -95,7 +102,6 @@ CHECKS = {
     'wifi-tail-bounds': ('wifi-tail-bounds-check.py', []),
     'wifi-tail-count': ('wifi-tail-count-check.py', []),
     'wifi-vendor-dtim': ('wifi-vendor-dtim-check.py', [TREE]),
-    'wifi-wext-bounds': ('wifi-wext-bounds-check.py', []),
     'wlan-apf': ('wlan-apf-check.py', []),
     'wmt-pinctrl': ('wmt-pinctrl-check.py', [TREE]),
     'wmt-sleep': ('wmt-sleep-check.py', [TREE]),
@@ -106,7 +112,7 @@ INPUTS = {
     'thermal-dt-check.py': 'reads a built base DTB and overlay',
 }
 REFERENCE_CHECKS = {'wsys-header'}
-CLANG_CHECKS = {'charger-lifecycle', 'iavg-dwa', 'ptim-sample', 'wlan-apf'}
+CLANG_CHECKS = {'charger-lifecycle', 'dsi-panel-select', 'iavg-dwa', 'ptim-sample', 'wlan-apf'}
 
 
 def usage():

@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: GPL-2.0
+# SPDX-FileCopyrightText: 2026 The LineageOS Project
+
+name: Stage Kernel Source to GCS
+
+on:
+  push:
+    branches:
+      - android17-6.18
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag, or commit to stage into GCS for hybrid GCP builds
+        required: false
+        type: string
+        default: android17-6.18
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: stage-kernel-source-${{ inputs.ref || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  stage-source:
+    if: >-
+      vars.GCP_WIF_PROVIDER != '' &&
+      vars.GCP_UPLOADER_SA != '' &&
+      vars.GCP_ASSETS_BUCKET != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout shallow kernel source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref_name }}
+          fetch-depth: 1
+          persist-credentials: false
+          path: src
+
+      - name: Authenticate to Google Cloud via OIDC
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_UPLOADER_SA }}
+
+      - name: Set up gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Pack and upload kernel source snapshot to GCS
+        env:
+          GCP_ASSETS_BUCKET: ${{ vars.GCP_ASSETS_BUCKET }}
+          REF_NAME: ${{ inputs.ref || github.ref_name }}
+          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
+        run: |
+          set -euo pipefail
+          command -v zstd >/dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends zstd; }
+          REF_SLUG="$(printf '%s' "$REF_NAME" | tr '/ ' '--' | tr -cd 'A-Za-z0-9._-')"
+          printf '%s' "$REF_SLUG" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+          VIS_SLUG="${REPO_VISIBILITY:-private}"
+          printf '%s' "$VIS_SLUG" | grep -Eq '^(public|private|internal)$'
+          COMMIT="$(git -C src rev-parse HEAD)"
+          ARCHIVE="$RUNNER_TEMP/${REF_SLUG}.tar.zst"
+          git -C src archive --format=tar HEAD | zstd -T0 -3 -o "$ARCHIVE"
+          SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          printf '%s  %s.tar.zst\n' "$SHA" "$REF_SLUG" > "$RUNNER_TEMP/${REF_SLUG}.tar.zst.sha256"
+          printf '%s\n' "$COMMIT" > "$RUNNER_TEMP/${REF_SLUG}.commit"
+          DEST="gs://${GCP_ASSETS_BUCKET}/kernel/sources/${VIS_SLUG}"
+          TMP_OBJ="${DEST}/${REF_SLUG}.tar.zst.tmp.${GITHUB_RUN_ID}"
+          gcloud storage cp "$ARCHIVE" "$TMP_OBJ"
+          gcloud storage mv "$TMP_OBJ" "${DEST}/${REF_SLUG}.tar.zst"
+          gcloud storage cp "$RUNNER_TEMP/${REF_SLUG}.tar.zst.sha256" "${DEST}/${REF_SLUG}.tar.zst.sha256"
+          gcloud storage cp "$RUNNER_TEMP/${REF_SLUG}.commit" "${DEST}/${REF_SLUG}.commit"
+          gcloud storage ls -l "${DEST}/${REF_SLUG}."*

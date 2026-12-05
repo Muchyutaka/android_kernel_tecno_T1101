@@ -226,7 +226,7 @@
 /* Enable Bfee only when AP's Nss > STA's Nss */
 #define CFG_SUPPORT_CONDITIONAL_BFEE	1
 
-#define CFG_SUPPORT_WAPI	1
+#define CFG_SUPPORT_WAPI	0
 
 #define CFG_SUPPORT_QA_TOOL	1
 
@@ -1148,7 +1148,7 @@
  */
 #define CFG_SUPPORT_SCAN_RANDOM_MAC        (1)
 
-#define WLAN_INCLUDE_PROC                   1
+#define WLAN_INCLUDE_PROC                   0
 
 #if CFG_TC10_FEATURE
 #define WLAN_INCLUDE_SYS                   1

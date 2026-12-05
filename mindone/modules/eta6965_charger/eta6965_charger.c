@@ -79,6 +79,8 @@ struct eta6965_device {
 	struct charger_device	*chg_dev;
 	bool			suspended;
 	bool			notify_on_resume;
+	bool			otg_pending;
+	bool			otg_desired;
 	bool			suspend_reg08_valid;
 	u8			suspend_reg08;
 	struct wakeup_source	*ws;
@@ -383,12 +385,38 @@ static int eta_op_is_safety_timer_enabled(struct charger_device *dev, bool *en)
 }
 static int eta6965_set_otg(struct eta6965_device *eta, bool en)
 {
-	return eta6965_logic(eta, ETA_OP_ENABLE_OTG, en, NULL);
+	int ret = eta6965_logic(eta, ETA_OP_ENABLE_OTG, en, NULL);
+
+	if (ret == -ENODATA) {
+		bool suspended;
+
+		mutex_lock(&eta->lock);
+		suspended = READ_ONCE(eta->suspended);
+		if (suspended) {
+			eta->otg_pending = true;
+			eta->otg_desired = en;
+		}
+		mutex_unlock(&eta->lock);
+		if (suspended)
+			return 0;
+		ret = eta6965_logic(eta, ETA_OP_ENABLE_OTG, en, NULL);
+	}
+	if (!ret) {
+		mutex_lock(&eta->lock);
+		eta->otg_pending = false;
+		mutex_unlock(&eta->lock);
+	}
+	return ret;
 }
 static int eta_op_enable_otg(struct charger_device *dev, bool en)
 {
 	struct eta6965_device *eta = charger_get_data(dev);
-	return eta6965_set_otg(eta, en);
+	int ret;
+
+	mutex_lock(&eta6965_binding_lock);
+	ret = eta6965_set_otg(eta, en);
+	mutex_unlock(&eta6965_binding_lock);
+	return ret;
 }
 static int eta_op_set_boost_ilim(struct charger_device *dev, u32 uA)
 {
@@ -413,8 +441,14 @@ static int eta_regulator_call(struct regulator_dev *rdev, int operation)
 		goto unlock;
 	if (operation == 0) {
 		ret = eta6965_logic(binding->eta, ETA_OP_IS_OTG_ENABLED, 0, &value);
-		if (!ret)
+		if (!ret) {
 			ret = value;
+		} else if (ret == -ENODATA) {
+			mutex_lock(&binding->eta->lock);
+			if (binding->eta->otg_pending)
+				ret = binding->eta->otg_desired ? 1 : 0;
+			mutex_unlock(&binding->eta->lock);
+		}
 	} else {
 		ret = eta6965_set_otg(binding->eta, operation > 0);
 	}
@@ -814,37 +848,50 @@ static int eta6965_suspend(struct device *dev)
 static int eta6965_resume(struct device *dev)
 {
 	struct eta6965_device *eta = i2c_get_clientdata(to_i2c_client(dev));
-	bool notify = false;
 
 	if (eta) {
+		bool notify = false;
+		bool replay_otg = false;
+		bool otg_desired = false;
 		u8 reg08 = 0;
 		int rc;
 
+		mutex_lock(&eta6965_binding_lock);
 		mutex_lock(&eta->lock);
 		WRITE_ONCE(eta->suspended, false);
-		notify = eta->notify_on_resume;
+		replay_otg = eta->otg_pending;
+		otg_desired = eta->otg_desired;
+		eta->otg_pending = false;
+		notify = eta->notify_on_resume || replay_otg;
 		eta->notify_on_resume = false;
-		rc = mindone_eta_io_read(eta, ETA6965_REG_08, &reg08);
-		if (!eta->suspend_reg08_valid || rc != 0 ||
-		    ((reg08 ^ eta->suspend_reg08) &
-		     (REG08_VBUS_STAT_MASK | REG08_PG_STAT_MASK |
-		      REG08_CHRG_STAT_MASK)))
-			notify = true;
+		if (!notify) {
+			rc = mindone_eta_io_read(eta, ETA6965_REG_08, &reg08);
+			if (!eta->suspend_reg08_valid || rc != 0 ||
+			    ((reg08 ^ eta->suspend_reg08) &
+			     (REG08_VBUS_STAT_MASK | REG08_PG_STAT_MASK |
+			      REG08_CHRG_STAT_MASK)))
+				notify = true;
+		}
 		eta->suspend_reg08_valid = false;
 		mutex_unlock(&eta->lock);
 
-		if (notify) {
-			mutex_lock(&eta6965_binding_lock);
-			if (eta6965_otg_binding &&
-			    eta6965_otg_binding->active &&
-			    eta6965_otg_binding->eta == eta &&
-			    eta6965_otg_binding->psy) {
-				if (eta->ws)
-					__pm_wakeup_event(eta->ws, 2000);
-				power_supply_changed(eta6965_otg_binding->psy);
-			}
-			mutex_unlock(&eta6965_binding_lock);
+		if (replay_otg) {
+			rc = eta6965_logic(eta, ETA_OP_ENABLE_OTG, otg_desired,
+					   NULL);
+			if (rc)
+				dev_warn(eta->dev,
+					 "eta6965: deferred otg %u apply failed: %d\n",
+					 otg_desired, rc);
 		}
+		if (notify && eta6965_otg_binding &&
+		    eta6965_otg_binding->active &&
+		    eta6965_otg_binding->eta == eta &&
+		    eta6965_otg_binding->psy) {
+			if (eta->ws)
+				__pm_wakeup_event(eta->ws, 2000);
+			power_supply_changed(eta6965_otg_binding->psy);
+		}
+		mutex_unlock(&eta6965_binding_lock);
 	}
 	return 0;
 }

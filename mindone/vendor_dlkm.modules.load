@@ -71,7 +71,6 @@ mediatek_drm.ko
 leds_mtk_disp.ko
 hynitron_touch.ko
 rfkill.ko
-libarc4.ko
 cfg80211.ko
 mtk_gpu_hal.ko
 mtk_mbox.ko

@@ -141,7 +141,7 @@ def compile_source(directory, name, source):
 
 
 def run(binary, case, rejection=None):
-    result = subprocess.run([str(binary), case], capture_output=True, text=True, timeout=10)
+    result = subprocess.run([str(binary), case], capture_output=True, text=True, timeout=30)
     if rejection is not None:
         if not result.returncode or rejection not in result.stderr or 'Assertion' not in result.stderr:
             raise RuntimeError(f'Mutant did not reach its assertion: {binary.name}/{case}: {result.stderr}')

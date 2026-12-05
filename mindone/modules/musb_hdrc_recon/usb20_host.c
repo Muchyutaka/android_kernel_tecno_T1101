@@ -416,8 +416,9 @@ static void do_host_work(struct work_struct *data)
 		mtk_musb->is_host, host_on);
 
 	if (host_on && !mtk_musb->is_host) {
-		/* switch to HOST state before turn on VBUS */
+		spin_lock_irqsave(&mtk_musb->lock, flags);
 		MUSB_HST_MODE(mtk_musb);
+		spin_unlock_irqrestore(&mtk_musb->lock, flags);
 
 		/* to make sure all event clear */
 		msleep(32);
@@ -475,7 +476,10 @@ static void do_host_work(struct work_struct *data)
 		/* switch from host -> device */
 		/* for device no disconnect interrupt */
 		spin_lock_irqsave(&mtk_musb->lock, flags);
-		if (mtk_musb->is_active) {
+		mtk_musb->defer_usb_resume = false;
+		mtk_musb->usb_resume_deferred = false;
+		if (mtk_musb->is_active ||
+		    (mtk_musb->port1_status & USB_PORT_STAT_CONNECTION)) {
 			DBG(0, "for not receiving disconnect interrupt\n");
 			usb_hcd_resume_root_hub(musb_to_hcd(mtk_musb));
 			musb_root_disconnect(mtk_musb);
@@ -506,9 +510,10 @@ static void do_host_work(struct work_struct *data)
 		/* to make sure all event clear */
 		msleep(32);
 
+		spin_lock_irqsave(&mtk_musb->lock, flags);
 		mtk_musb->xceiv->otg->state = OTG_STATE_B_IDLE;
-		/* switch to DEV state after turn off VBUS */
 		MUSB_DEV_MODE(mtk_musb);
+		spin_unlock_irqrestore(&mtk_musb->lock, flags);
 
 		usb_clk_state = ON_TO_OFF;
 	}

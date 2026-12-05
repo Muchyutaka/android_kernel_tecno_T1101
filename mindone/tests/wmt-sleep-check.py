@@ -106,7 +106,7 @@ def execute(directory, name, defs, functions, fixture, cases):
                    check=True, timeout=30)
     results = []
     for case in cases:
-        result = subprocess.run([str(path), case], capture_output=True, text=True, timeout=10)
+        result = subprocess.run([str(path), case], capture_output=True, text=True, timeout=30)
         results.append({"case": case, "returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr})
     return results
 

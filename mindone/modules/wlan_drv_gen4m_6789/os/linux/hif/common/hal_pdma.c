@@ -1590,6 +1590,7 @@ void halRxReceiveRFBs(IN struct ADAPTER *prAdapter, uint32_t u4Port,
 	struct RTMP_RX_RING *prRxRing;
 	struct GL_HIF_INFO *prHifInfo;
 	uint32_t u4MsduReportCnt = 0;
+	uint32_t u4RxReportCnt = 0;
 	struct QUE rFreeSwRfbList, rReceivedRfbList;
 	struct HIF_STATS *prHifStats;
 
@@ -1687,6 +1688,7 @@ void halRxReceiveRFBs(IN struct ADAPTER *prAdapter, uint32_t u4Port,
 		if (prSwRfb->ucPacketType == RX_PKT_TYPE_RX_REPORT) {
 			nicRxProcessRxReport(prAdapter, prSwRfb);
 			nicRxReturnRFB(prAdapter, prSwRfb);
+			u4RxReportCnt++;
 
 			continue;
 		}
@@ -1725,6 +1727,13 @@ void halRxReceiveRFBs(IN struct ADAPTER *prAdapter, uint32_t u4Port,
 
 	if (u4MsduReportCnt > 0)
 		DBGLOG(RX, TEMP, "Recv %d msdu reports\n", u4MsduReportCnt);
+#if CFG_SUPPORT_WAKEUP_REASON_DEBUG
+	if ((u4MsduReportCnt > 0 || u4RxReportCnt > 0) &&
+	    test_bit(SUSPEND_FLAG_FOR_WAKEUP_REASON, &prAdapter->ulSuspendFlag))
+		DBGLOG(RX, STATE,
+			"RX report on wakeup (ring=%u msdu=%u rx=%u)\n",
+			u4Port, u4MsduReportCnt, u4RxReportCnt);
+#endif
 }
 
 static void halDefaultProcessRxInterrupt(IN struct ADAPTER *prAdapter)

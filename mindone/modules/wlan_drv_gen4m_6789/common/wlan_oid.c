@@ -11588,7 +11588,7 @@ uint32_t
 wlanoidSetAddbaReject(IN struct ADAPTER *prAdapter,
 		      IN void *pvSetBuffer, IN uint32_t u4SetBufferLen,
 		      OUT uint32_t *pu4SetInfoLen) {
-	struct CMD_ADDBA_REJECT rAddbaReject;
+	struct CMD_ADDBA_REJECT rAddbaReject = {0};
 	struct CMD_ADDBA_REJECT *p;
 	uint16_t u2CmdBufLen;
 

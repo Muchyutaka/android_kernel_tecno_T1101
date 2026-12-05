@@ -1720,10 +1720,6 @@ static int p2pOpen(IN struct net_device *prDev)
 	netif_tx_start_all_queues(prDev);
 #endif
 
-#ifdef CONFIG_WIRELESS_EXT
-	prDev->wireless_handlers = &wext_handler_def;
-#endif
-
 	return 0;		/* success */
 }				/* end of p2pOpen() */
 
@@ -2046,20 +2042,11 @@ int p2pDoIOCTL(struct net_device *prDev, struct ifreq *prIfReq, int i4Cmd)
 		return -EINVAL;
 	}
 
-	if (i4Cmd == SIOCGIWPRIV) {
-		ret = wext_support_ioctl(prDev, prIfReq, i4Cmd);
-	} else if ((i4Cmd >= SIOCIWFIRSTPRIV) && (i4Cmd < SIOCIWLASTPRIV)) {
-		/* 0x8BE0 ~ 0x8BFF, private ioctl region */
-		ret = priv_support_ioctl(prDev, prIfReq, i4Cmd);
-	} else if (i4Cmd == SIOCDEVPRIVATE + 1) {
-#ifdef CFG_ANDROID_AOSP_PRIV_CMD
+	if (i4Cmd == SIOCDEVPRIVATE + 1) {
 		ret = android_private_support_driver_cmd(prDev, prIfReq, i4Cmd);
-#else
-		ret = priv_support_driver_cmd(prDev, prIfReq, i4Cmd);
-#endif /* CFG_ANDROID_AOSP_PRIV_CMD */
 	} else {
 		DBGLOG(INIT, WARN, "Unexpected ioctl command: 0x%04x\n", i4Cmd);
-		ret = -1;
+		ret = -EOPNOTSUPP;
 	}
 
 #if 0

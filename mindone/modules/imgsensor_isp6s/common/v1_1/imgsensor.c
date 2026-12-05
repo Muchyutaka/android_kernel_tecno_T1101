@@ -2471,6 +2471,7 @@ static void imgsensor_remove(struct platform_device *pplatform_device)
 {
 	struct IMGSENSOR *pimgsensor = &gimgsensor;
 
+	imgsensor_hw_warm_flush(&pimgsensor->hw);
 	imgsensor_i2c_delete();
 
 	/* Release char driver */
@@ -2486,6 +2487,7 @@ static void imgsensor_remove(struct platform_device *pplatform_device)
 
 static int imgsensor_suspend(struct platform_device *pdev, pm_message_t mesg)
 {
+	imgsensor_hw_warm_flush(&gimgsensor.hw);
 	return 0;
 }
 

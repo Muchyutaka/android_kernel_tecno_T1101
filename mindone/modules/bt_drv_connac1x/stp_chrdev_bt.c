@@ -10,6 +10,7 @@
 #include <linux/pm_qos.h>
 #include <linux/notifier.h>
 #include <linux/fb.h>
+#include <linux/spinlock.h>
 #include <linux/suspend.h>
 
 MODULE_LICENSE("Dual BSD/GPL");
@@ -57,6 +58,8 @@ static UINT8 o_buf[BT_BUFFER_SIZE]; /* Output buffer for write */
 
 static struct semaphore wr_mtx, rd_mtx, bt_on_mtx;
 static struct wakeup_source *bt_wakelock;
+static DEFINE_SPINLOCK(bt_wakelock_lock);
+static unsigned int bt_rx_seq;
 /* Wait queue for poll and read */
 static wait_queue_head_t inq;
 static DECLARE_WAIT_QUEUE_HEAD(BT_wq);
@@ -370,6 +373,8 @@ static VOID bt_cdev_rst_cb(ENUM_WMTDRV_TYPE_T src,
 
 static VOID BT_event_cb(VOID)
 {
+	unsigned long wl_flags;
+
 	BT_LOG_PRT_DBG("BT_event_cb\n");
 	ftrace_print("%s get called", __func__);
 
@@ -385,7 +390,11 @@ static VOID BT_event_cb(VOID)
 	 *   handler is executed and meanwhile the event is received.
 	 *   This will false trigger FW assert and should never happen.
 	 */
-	__pm_wakeup_event(bt_wakelock, 100);
+	spin_lock_irqsave(&bt_wakelock_lock, wl_flags);
+	bt_rx_seq++;
+	if (bt_wakelock)
+		__pm_wakeup_event(bt_wakelock, 100);
+	spin_unlock_irqrestore(&bt_wakelock_lock, wl_flags);
 
 	if(pm_qos_support) {
 		/* pm qos control:
@@ -667,6 +676,20 @@ ssize_t BT_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos
 		retval = -EFAULT;
 		if (rstflag == 3)
 			rstflag = 2;
+	} else if (retval > 0 && rstflag == 0) {
+		unsigned long wl_flags;
+		unsigned int seq;
+
+		spin_lock_irqsave(&bt_wakelock_lock, wl_flags);
+		seq = bt_rx_seq;
+		spin_unlock_irqrestore(&bt_wakelock_lock, wl_flags);
+
+		if (mtk_wcn_stp_is_rxqueue_empty(BT_TASK_INDX)) {
+			spin_lock_irqsave(&bt_wakelock_lock, wl_flags);
+			if (bt_rx_seq == seq && rstflag == 0 && bt_wakelock)
+				__pm_relax(bt_wakelock);
+			spin_unlock_irqrestore(&bt_wakelock_lock, wl_flags);
+		}
 	}
 
 OUT:
@@ -991,8 +1014,6 @@ static void BT_exit(void)
 #endif
 
 	dev = MKDEV(BT_major, 0);
-	/* Destroy wake lock*/
-	wakeup_source_unregister(bt_wakelock);
 
 #if CREATE_NODE_DYNAMIC
 	if (stpbt_dev && !IS_ERR(stpbt_dev)) {
@@ -1007,6 +1028,18 @@ static void BT_exit(void)
 
 	cdev_del(&BT_cdev);
 	unregister_chrdev_region(dev, BT_devs);
+
+	{
+		unsigned long wl_flags;
+		struct wakeup_source *ws;
+
+		spin_lock_irqsave(&bt_wakelock_lock, wl_flags);
+		ws = bt_wakelock;
+		bt_wakelock = NULL;
+		spin_unlock_irqrestore(&bt_wakelock_lock, wl_flags);
+		if (ws)
+			wakeup_source_unregister(ws);
+	}
 
 	BT_LOG_PRT_INFO("%s driver removed\n", BT_DRIVER_NAME);
 }

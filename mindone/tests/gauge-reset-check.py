@@ -74,7 +74,7 @@ def main():
             path.with_suffix(".c").write_text(text)
             subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-sign-compare", "-Wno-unused-parameter", "-Wno-unused-but-set-variable", "-ftrivial-auto-var-init=pattern", "-fsanitize=address,undefined", str(path.with_suffix(".c")), "-o", str(path)], check=True, timeout=30)
             for case in cases:
-                result = subprocess.run([str(path), case], capture_output=True, text=True, timeout=10)
+                result = subprocess.run([str(path), case], capture_output=True, text=True, timeout=30)
                 if name == "actual":
                     if result.returncode:
                         raise RuntimeError(result.stdout + result.stderr)

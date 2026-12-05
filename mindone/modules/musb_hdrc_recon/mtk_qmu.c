@@ -812,6 +812,9 @@ void mtk_qmu_stop(u8 ep_num, u8 isRx)
 
 	DBG(4, "ep_num=%d, isRx=%d\n", ep_num, isRx);
 
+	if (!mtk_musb || !mtk_musb->power || ep_num == 0 || ep_num > MAX_QMU_EP)
+		return;
+
 	if (!isRx) {
 		if (MGC_ReadQMU16(base,
 				MGC_O_QMU_TQCSR(ep_num)) & DQMU_QUE_ACTIVE) {

@@ -102,7 +102,6 @@ static INT32 wmt_plat_tdm_req_ctrl(ENUM_PIN_STATE state);
 /* begin ,prize-lifenfen-20181211, add FM_LNA_EN */
 static INT32 wmt_plat_fm_lna_ctrl(ENUM_PIN_STATE state);
 /* end ,prize-lifenfen-20181211, add FM_LNA_EN */
-static INT32 wmt_plat_dump_pin_conf(VOID);
 
 
 /*******************************************************************************
@@ -380,7 +379,7 @@ INT32 wmt_plat_init(P_PWR_SEQ_TIME pPwrSeqTime, UINT32 co_clock_type)
 
 	/* init hw */
 	if (wmt_detect_get_chip_type() != WMT_CHIP_TYPE_SOC)
-		iret += mtk_wcn_cmb_hw_init(pPwrSeqTime);
+		iret += -EOPNOTSUPP;
 
 	spin_lock_init(&g_bgf_irq_lock.lock);
 
@@ -399,7 +398,7 @@ INT32 wmt_plat_deinit(VOID)
 	if (wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC)
 		iret += mtk_wcn_consys_hw_deinit();
 	else
-		iret = mtk_wcn_cmb_hw_deinit();
+		iret = -EOPNOTSUPP;
 	/* 2. unreg to cmb_stub */
 	iret += mtk_wcn_cmb_stub_unreg();
 	/*3. wmt wakelock deinit */
@@ -421,133 +420,6 @@ INT32 wmt_plat_irq_ctrl(ENUM_FUNC_STATE state)
 	return -1;
 }
 
-static INT32 wmt_plat_dump_pin_conf(VOID)
-{
-	WMT_DBG_FUNC("[WMT-PLAT]=>dump wmt pin configuration start<=\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_LDO_EN_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("LDO(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_LDO_EN_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("LDO(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_PMU_EN_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("PMU(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_PMU_EN_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("PMU(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_PMUV28_EN_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("PMUV28(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_PMUV28_EN_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("PMUV28(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_RST_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("RST(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_RST_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("RST(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_BGF_EINT_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("BGF_EINT(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_BGF_EINT_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("BGF_EINT(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_BGF_EINT_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("BGF_EINT_NUM(%d)\n",
-				gpio_to_irq(gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_BGF_EINT_PIN].gpio_num));
-	} else
-		WMT_DBG_FUNC("BGF_EINT_NUM(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_WIFI_EINT_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("WIFI_EINT(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_WIFI_EINT_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("WIFI_EINT(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_WIFI_EINT_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("WIFI_EINT_NUM(%d)\n",
-				gpio_to_irq(gpio_ctrl_info.gpio_ctrl_state[GPIO_WIFI_EINT_PIN].gpio_num));
-	} else
-		WMT_DBG_FUNC("WIFI_EINT_NUM(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_URXD_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("UART_RX(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_URXD_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("UART_RX(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_UTXD_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("UART_TX(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_UTXD_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("UART_TX(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_PCM_DAICLK_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("DAICLK(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_PCM_DAICLK_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("DAICLK(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_PCM_DAIPCMOUT_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("PCMOUT(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_PCM_DAIPCMOUT_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("PCMOUT(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_PCM_DAIPCMIN_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("PCMIN(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_PCM_DAIPCMIN_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("PCMIN(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_PCM_DAISYNC_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("PCMSYNC(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_PCM_DAISYNC_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("PCMSYNC(not defined)\n");
-#if defined(FM_DIGITAL_INPUT) || defined(FM_DIGITAL_OUTPUT)
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_I2S_CK_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("I2S_CK(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_I2S_CK_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("I2S_CK(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_I2S_WS_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("I2S_WS(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_I2S_WS_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("I2S_WS(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_I2S_DAT_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("I2S_DAT(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_COMBO_I2S_DAT_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("I2S_DAT(not defined)\n");
-
-#else				/* FM_ANALOG_INPUT || FM_ANALOG_OUTPUT */
-	WMT_DBG_FUNC("FM digital mode is not set, no need for I2S GPIOs\n");
-#endif
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_GPS_SYNC_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("GPS_SYNC(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_GPS_SYNC_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("GPS_SYNC(not defined)\n");
-
-	if (gpio_ctrl_info.gpio_ctrl_state[GPIO_GPS_LNA_PIN].gpio_num != DEFAULT_PIN_ID) {
-		WMT_DBG_FUNC("GPS_LNA(GPIO%d)\n",
-				gpio_ctrl_info.gpio_ctrl_state[GPIO_GPS_LNA_PIN].gpio_num);
-	} else
-		WMT_DBG_FUNC("GPS_LNA(not defined)\n");
-
-	WMT_DBG_FUNC("[WMT-PLAT]=>dump wmt pin configuration emds<=\n");
-
-	return 0;
-}
-
 INT32 wmt_plat_pwr_ctrl(ENUM_FUNC_STATE state)
 {
 	INT32 ret = -1;
@@ -557,30 +429,28 @@ INT32 wmt_plat_pwr_ctrl(ENUM_FUNC_STATE state)
 		/* TODO:[ChangeFeature][George] always output this or by request throuth /proc or sysfs? */
 		if (wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC)
 			ret = mtk_wcn_consys_hw_pwr_on(gCoClockFlag);
-		else {
-			wmt_plat_dump_pin_conf();
-			ret = mtk_wcn_cmb_hw_pwr_on();
-		}
+		else
+			ret = -EOPNOTSUPP;
 		break;
 
 	case FUNC_OFF:
 		if (wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC)
 			ret = mtk_wcn_consys_hw_pwr_off(gCoClockFlag);
 		else
-			ret = mtk_wcn_cmb_hw_pwr_off();
+			ret = -EOPNOTSUPP;
 		break;
 
 	case FUNC_RST:
 		if (wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC)
 			ret = mtk_wcn_consys_hw_rst(gCoClockFlag);
 		else
-			ret = mtk_wcn_cmb_hw_rst();
+			ret = -EOPNOTSUPP;
 		break;
 	case FUNC_STAT:
 		if (wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC)
 			ret = mtk_wcn_consys_hw_state_show();
 		else
-			ret = mtk_wcn_cmb_hw_state_show();
+			ret = -EOPNOTSUPP;
 		break;
 	default:
 		WMT_WARN_FUNC("WMT-PLAT:Warnning, invalid state(%d) in pwr_ctrl\n", state);

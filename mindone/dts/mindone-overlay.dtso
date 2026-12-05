@@ -563,7 +563,7 @@
 	#size-cells = <0x00>;
 
 	panel1@0 {
-		compatible = "ch13721c,dsi,vdo,amoled";
+		compatible = "ch13726a,boe,mipi4,hdp,vdo";
 		reg = <0x00>;
 		reset-gpios = <&pio>, <0x55 0x00>;
 		avdd-en-gpios = <&pio>, <0x30 0x00>;
@@ -579,7 +579,7 @@
 	};
 
 	panel2@0 {
-		compatible = "sd5302h,dsi,vdo,amoled";
+		compatible = "ch13721c,dsi,vdo,amoled";
 		reg = <0x01>;
 		reset-gpios = <&pio>, <0x55 0x00>;
 		avdd-en-gpios = <&pio>, <0x30 0x00>;
@@ -594,10 +594,26 @@
 		};
 	};
 
+	panel3@0 {
+		compatible = "sd5302h,dsi,vdo,amoled";
+		reg = <0x02>;
+		reset-gpios = <&pio>, <0x55 0x00>;
+		avdd-en-gpios = <&pio>, <0x30 0x00>;
+		disp-pwm-gpios = <&pio>, <0x54 0x00>;
+		gate-ic = <0x12df>;
+		pinctrl-names = "default";
+
+		port {
+			panel_in3: endpoint {
+				remote-endpoint = <&dsi_out>;
+			};
+		};
+	};
+
 	ports {
 		port {
 			dsi_out: endpoint {
-				remote-endpoint = <&panel_in1>;
+				remote-endpoint = <&panel_in3>;
 			};
 		};
 	};

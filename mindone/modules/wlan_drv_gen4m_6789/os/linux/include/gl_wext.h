@@ -341,11 +341,18 @@ wext_set_rate(IN struct net_device *prNetDev,
 	      IN struct iw_request_info *prIwReqInfo,
 	      IN struct iw_param *prRate, IN char *pcExtra);
 
-void
+static inline void
 wext_indicate_wext_event(IN struct GLUE_INFO *prGlueInfo,
 			 IN unsigned int u4Cmd, IN unsigned char *pucData,
 			 IN unsigned int u4DataLen,
-			 IN uint8_t ucBssIndex);
+			 IN uint8_t ucBssIndex)
+{
+	(void)pucData;
+	(void)u4DataLen;
+	(void)ucBssIndex;
+	if (u4Cmd == SIOCGIWSCAN && prGlueInfo)
+		complete_all(&prGlueInfo->rScanComp);
+}
 
 struct iw_statistics *wext_get_wireless_stats(
 	struct net_device *prDev);

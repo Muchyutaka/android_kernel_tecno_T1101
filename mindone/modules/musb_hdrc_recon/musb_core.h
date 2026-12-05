@@ -498,6 +498,16 @@ struct musb {
 	u32 mtk_usb_phy_offset;
 	unsigned is_gadget_ready:1;
 	unsigned async_callbacks:1;
+	void __iomem *spm_base;
+	int spm_irq;
+	struct notifier_block usb_bus_nb;
+	const struct bus_type *usb_bus;
+	const struct device_type *usb_dev_type;
+	bool usb_bus_nb_registered;
+	bool defer_usb_resume;
+	bool usb_resume_deferred;
+	unsigned long defer_resume_count;
+	unsigned long full_resume_count;
 };
 
 static inline struct musb *gadget_to_musb(struct usb_gadget *g)
@@ -677,4 +687,7 @@ extern int host_tx_refcnt_inc(int epnum);
 extern int host_tx_refcnt_dec(int epnum);
 extern void host_tx_refcnt_reset(int epnum);
 extern void dump_tx_ops(u8 ep_num);
+extern void musb_usb_pm_register(struct musb *musb, struct usb_device *rhdev);
+extern void musb_usb_pm_unregister(struct musb *musb);
+extern bool musb_host_can_wakeup(struct musb *musb);
 #endif				/* __MUSB_CORE_H__ */

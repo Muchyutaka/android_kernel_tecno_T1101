@@ -8,6 +8,7 @@
 
 #include <linux/mutex.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 
 #include "imgsensor_sensor.h"
 #include "imgsensor_cfg_table.h"
@@ -79,10 +80,18 @@ struct IMGSENSOR_HW {
 	struct mutex power_mutex;
 	wait_queue_head_t power_wait;
 	enum IMGSENSOR_SENSOR_IDX power_owner;
+	enum IMGSENSOR_SENSOR_IDX rail_owner_idx;
+	struct delayed_work warm_off_work;
+	bool warm_pending;
+	bool last_reopen_warm;
+	struct IMGSENSOR_HW_POWER_SEQ *warm_platform_seq;
+	char warm_sensor_name[64];
 };
 
 enum IMGSENSOR_RETURN imgsensor_hw_init(struct IMGSENSOR_HW *phw);
 enum IMGSENSOR_RETURN imgsensor_hw_release_all(struct IMGSENSOR_HW *phw);
+void imgsensor_hw_warm_flush(struct IMGSENSOR_HW *phw);
+bool imgsensor_hw_consume_warm_reopen(void);
 enum IMGSENSOR_RETURN imgsensor_hw_power(
 		struct IMGSENSOR_HW *phw,
 		struct IMGSENSOR_SENSOR *psensor,

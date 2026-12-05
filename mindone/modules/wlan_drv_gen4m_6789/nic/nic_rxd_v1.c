@@ -521,6 +521,12 @@ void nic_rxd_v1_check_wakeup_reason(
 			u2Temp += sizeof(struct HW_MAC_RX_STS_GROUP_2);
 		if (prSwRfb->ucGroupVLD & BIT(RX_GROUP_VLD_3))
 			u2Temp += sizeof(struct HW_MAC_RX_STS_GROUP_3);
+		if (u2PktLen < u2Temp + u4HeaderOffset) {
+			DBGLOG(RX, STATE,
+				"Data packet short len=%u hdr=%u wakeup host\n",
+				u2PktLen, u2Temp + u4HeaderOffset);
+			break;
+		}
 		pvHeader = (uint8_t *)prRxStatus + u2Temp + u4HeaderOffset;
 		u2PktLen -= u2Temp + u4HeaderOffset;
 		if (!pvHeader) {
@@ -533,35 +539,81 @@ void nic_rxd_v1_check_wakeup_reason(
 			struct WLAN_MAC_HEADER *prWlanMacHeader =
 				(struct WLAN_MAC_HEADER *)pvHeader;
 
-			if ((prWlanMacHeader->u2FrameCtrl & MASK_FRAME_TYPE) ==
+			if (u2PktLen >= sizeof(struct WLAN_MAC_HEADER) &&
+			    (prWlanMacHeader->u2FrameCtrl & MASK_FRAME_TYPE) ==
 				MAC_FRAME_BLOCK_ACK_REQ) {
-				DBGLOG(RX, INFO,
+				DBGLOG(RX, STATE,
 					"BAR frame[SSN:%d,TID:%d] wakeup host\n"
 					, prSwRfb->u2SSN, prSwRfb->ucTid);
 				break;
 			}
+		}
+		if (u2PktLen < ETH_HLEN) {
+			DBGLOG(RX, STATE,
+				"Short data packet len=%u wakeup host\n",
+				u2PktLen);
+			break;
 		}
 		u2Temp = (pvHeader[ETH_TYPE_LEN_OFFSET] << 8) |
 			 (pvHeader[ETH_TYPE_LEN_OFFSET + 1]);
 
 		switch (u2Temp) {
 		case ETH_P_IPV4:
+			if (u2PktLen < ETH_HLEN + 16) {
+				DBGLOG(RX, STATE,
+					"IPv4 short len=%u wakeup host\n",
+					u2PktLen);
+				break;
+			}
 			u2Temp = *(uint16_t *) &pvHeader[ETH_HLEN + 4];
-			DBGLOG(RX, INFO,
+			DBGLOG(RX, STATE,
 				"IP Pkt [" IPV4STR ",IPID:0x%04x] wakeup host",
 				IPV4TOSTR(&pvHeader[ETH_HLEN + 12]),
 				u2Temp);
 			break;
 		case ETH_P_ARP:
 		{
-			uint16_t u2ArpOp = (pvHeader[ETH_HLEN + 6] << 8) |
-					   pvHeader[ETH_HLEN + 7];
+			uint16_t u2ArpOp;
 
-			DBGLOG(RX, INFO,
+			if (u2PktLen < ETH_HLEN + ARP_SENDER_IP_OFFSET + 4) {
+				DBGLOG(RX, STATE,
+					"ARP short len=%u wakeup host\n",
+					u2PktLen);
+				break;
+			}
+			u2ArpOp = (pvHeader[ETH_HLEN + 6] << 8) |
+				  pvHeader[ETH_HLEN + 7];
+
+			DBGLOG(RX, STATE,
 				"ARP %s From IP: " IPV4STR " wakeup host\n",
 				u2ArpOp == ARP_PRO_REQ ? "Req" : "Rsp",
 				IPV4TOSTR(&pvHeader[ETH_HLEN +
 					ARP_SENDER_IP_OFFSET]));
+			break;
+		}
+		case ETH_P_IPV6:
+		{
+			if (u2PktLen >= ETH_HLEN + 40) {
+				uint8_t ucNextHdr = pvHeader[ETH_HLEN + 6];
+
+				if (ucNextHdr == 58 &&
+				    u2PktLen >= ETH_HLEN + 41) {
+					DBGLOG(RX, STATE,
+						"IPv6 DA=%pI6c nh=%u icmp6=%u wakeup host\n",
+						&pvHeader[ETH_HLEN + 24],
+						ucNextHdr,
+						pvHeader[ETH_HLEN + 40]);
+				} else {
+					DBGLOG(RX, STATE,
+						"IPv6 DA=%pI6c nh=%u wakeup host\n",
+						&pvHeader[ETH_HLEN + 24],
+						ucNextHdr);
+				}
+			} else {
+				DBGLOG(RX, STATE,
+					"Data Packet, EthType 0x%04x len=%u wakeup host\n",
+					u2Temp, u2PktLen);
+			}
 			break;
 		}
 		case ETH_P_1X:
@@ -570,11 +622,10 @@ void nic_rxd_v1_check_wakeup_reason(
 		case ETH_WPI_1X:
 #endif
 		case ETH_P_AARP:
-		case ETH_P_IPV6:
 		case ETH_P_IPX:
-		case 0x8100: /* VLAN */
-		case 0x890d: /* TDLS */
-			DBGLOG(RX, INFO,
+		case 0x8100:
+		case 0x890d:
+			DBGLOG(RX, STATE,
 				"Data Packet, EthType 0x%04x wakeup host\n",
 				u2Temp);
 			break;
@@ -614,8 +665,13 @@ void nic_rxd_v1_check_wakeup_reason(
 			prAdapter->wake_event_count[prEvent->ucEID]++;
 #endif
 
-			DBGLOG(RX, INFO, "Event 0x%02x wakeup host\n",
-				prEvent->ucEID);
+			if (prEvent->ucEID == EVENT_ID_LAYER_0_EXT_MAGIC_NUM)
+				DBGLOG(RX, STATE,
+				       "Event 0x%02x ext 0x%02x wakeup host\n",
+				       prEvent->ucEID, prEvent->ucExtenEID);
+			else
+				DBGLOG(RX, STATE, "Event 0x%02x wakeup host\n",
+				       prEvent->ucEID);
 			break;
 
 		}
@@ -624,14 +680,15 @@ void nic_rxd_v1_check_wakeup_reason(
 			RXM_RXD_PKT_TYPE_SW_BITMAP) ==
 			RXM_RXD_PKT_TYPE_SW_FRAME) {
 			uint8_t ucSubtype;
+			uint8_t ucOfld;
+			uint8_t fgHdrTran;
 			struct WLAN_MAC_MGMT_HEADER *prWlanMgmtHeader;
 			uint16_t u2Temp = prChipInfo->rxd_size;
-			/* fos_change begin */
 #if CFG_SUPPORT_WAKEUP_STATISTICS
 			nicUpdateWakeupStatistics(prAdapter, RX_MGMT_INT);
-#endif /* fos_change end */
+#endif
 
-
+			u2PktLen = HAL_RX_STATUS_GET_RX_BYTE_CNT(prRxStatus);
 			u4HeaderOffset = (uint32_t)
 				(HAL_RX_STATUS_GET_HEADER_OFFSET(prRxStatus));
 			if (prSwRfb->ucGroupVLD & BIT(RX_GROUP_VLD_4))
@@ -642,6 +699,13 @@ void nic_rxd_v1_check_wakeup_reason(
 				u2Temp += sizeof(struct HW_MAC_RX_STS_GROUP_2);
 			if (prSwRfb->ucGroupVLD & BIT(RX_GROUP_VLD_3))
 				u2Temp += sizeof(struct HW_MAC_RX_STS_GROUP_3);
+			if (u2PktLen < u2Temp + u4HeaderOffset) {
+				DBGLOG(RX, STATE,
+					"SW_FRAME short len=%u hdr=%u wakeup host\n",
+					u2PktLen, u2Temp + u4HeaderOffset);
+				break;
+			}
+			u2PktLen -= u2Temp + u4HeaderOffset;
 			pvHeader = (uint8_t *)
 				prRxStatus + u2Temp + u4HeaderOffset;
 			if (!pvHeader) {
@@ -649,21 +713,69 @@ void nic_rxd_v1_check_wakeup_reason(
 					"Mgmt Frame but pvHeader is NULL!\n");
 				break;
 			}
+			ucOfld = HAL_RX_STATUS_GET_OFLD(prRxStatus);
+			fgHdrTran = HAL_RX_STATUS_IS_HEADER_TRAN(prRxStatus);
+			if (ucOfld || fgHdrTran) {
+				if (fgHdrTran && u2PktLen >= ETH_HLEN) {
+					uint16_t u2EthType =
+						(pvHeader[ETH_TYPE_LEN_OFFSET] << 8) |
+						pvHeader[ETH_TYPE_LEN_OFFSET + 1];
+
+					if (u2EthType == ETH_P_IPV6 &&
+					    u2PktLen >= ETH_HLEN + 40) {
+						uint8_t ucNextHdr =
+							pvHeader[ETH_HLEN + 6];
+
+						if (ucNextHdr == 58 &&
+						    u2PktLen >= ETH_HLEN + 41) {
+							DBGLOG(RX, STATE,
+								"SW_FRAME OFLD(%u) HdrTran(%u) IPv6 DA=%pI6c nh=%u icmp6=%u wakeup host\n",
+								ucOfld, fgHdrTran,
+								&pvHeader[ETH_HLEN + 24],
+								ucNextHdr,
+								pvHeader[ETH_HLEN + 40]);
+						} else {
+							DBGLOG(RX, STATE,
+								"SW_FRAME OFLD(%u) HdrTran(%u) IPv6 DA=%pI6c nh=%u wakeup host\n",
+								ucOfld, fgHdrTran,
+								&pvHeader[ETH_HLEN + 24],
+								ucNextHdr);
+						}
+					} else {
+						DBGLOG(RX, STATE,
+							"SW_FRAME OFLD(%u) HdrTran(%u) EthType 0x%04x wakeup host\n",
+							ucOfld, fgHdrTran,
+							u2EthType);
+					}
+				} else {
+					DBGLOG(RX, STATE,
+						"SW_FRAME OFLD(%u) HdrTran(%u) len=%u wakeup host\n",
+						ucOfld, fgHdrTran, u2PktLen);
+				}
+				break;
+			}
+			if (u2PktLen < sizeof(struct WLAN_MAC_MGMT_HEADER)) {
+				DBGLOG(RX, STATE,
+					"MGMT short len=%u wakeup host\n",
+					u2PktLen);
+				break;
+			}
 			prWlanMgmtHeader =
 				(struct WLAN_MAC_MGMT_HEADER *)pvHeader;
 			ucSubtype = (prWlanMgmtHeader->u2FrameCtrl &
 				MASK_FC_SUBTYPE) >> OFFSET_OF_FC_SUBTYPE;
-			DBGLOG(RX, INFO,
-				"MGMT frame subtype: %d\n",
-				ucSubtype);
-			if ((prWlanMgmtHeader->u2FrameCtrl & MASK_FRAME_TYPE) ==
+			DBGLOG(RX, STATE,
+				"MGMT frame subtype: %d SeqCtrl %d wakeup host\n",
+				ucSubtype, prWlanMgmtHeader->u2SeqCtrl);
+			if (u2PktLen >= offsetof(struct WLAN_DEAUTH_FRAME, aucInfoElem) &&
+			    ((prWlanMgmtHeader->u2FrameCtrl & MASK_FRAME_TYPE) ==
 				MAC_FRAME_DEAUTH ||
-			    (prWlanMgmtHeader->u2FrameCtrl & MASK_FRAME_TYPE) ==
-				MAC_FRAME_DISASSOC) {
+			     (prWlanMgmtHeader->u2FrameCtrl & MASK_FRAME_TYPE) ==
+				MAC_FRAME_DISASSOC)) {
 				struct WLAN_DEAUTH_FRAME *prDeauthFrame =
 					(struct WLAN_DEAUTH_FRAME *)pvHeader;
 
-				DBGLOG(RX, INFO,
+				DBGLOG(RX, STATE,
 					"MGMT frame DA[" MACSTR "] SA[" MACSTR
 					"] BSSID[" MACSTR "] ReasonCode[0x%x] wakeup host\n",
 					MAC2STR(prDeauthFrame->aucDestAddr),
@@ -671,9 +783,6 @@ void nic_rxd_v1_check_wakeup_reason(
 					MAC2STR(prDeauthFrame->aucBSSID),
 					prDeauthFrame->u2ReasonCode);
 			}
-			DBGLOG(RX, INFO,
-				" SeqCtrl %d wakeup host\n",
-				prWlanMgmtHeader->u2SeqCtrl);
 		} else {
 			DBGLOG(RX, ERROR,
 				"[%s]: u2PktTYpe(0x%04X) is OUT OF DEF.!!!\n",

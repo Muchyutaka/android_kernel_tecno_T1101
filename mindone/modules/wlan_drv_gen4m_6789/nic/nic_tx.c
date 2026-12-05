@@ -2744,13 +2744,16 @@ void nicProcessTxInterrupt(IN struct ADAPTER *prAdapter)
 {
 	struct WIFI_VAR *prWifiVar = &prAdapter->rWifiVar;
 
-	/* fos_change begin */
 #if CFG_SUPPORT_WAKEUP_REASON_DEBUG
+	if (!(prAdapter->u4IntStatus &
+	      (WHISR_RX0_DONE_INT | WHISR_RX1_DONE_INT)) &&
+	    kalIsWakeupByWlan(prAdapter)) {
 #if CFG_SUPPORT_WAKEUP_STATISTICS
-	if (kalIsWakeupByWlan(prAdapter))
 		nicUpdateWakeupStatistics(prAdapter, TX_INT);
 #endif
-#endif /* fos_change end */
+		DBGLOG(TX, STATE, "TX_INT wakeup host\n");
+	}
+#endif
 
 
 	prAdapter->prGlueInfo->IsrTxCnt++;

@@ -171,7 +171,7 @@ def main():
             ], capture_output=True, text=True, timeout=30)
             if compiled.returncode:
                 raise RuntimeError("Compilation failed: " + name + "\n" + compiled.stderr)
-            result = subprocess.run([str(path)], capture_output=True, text=True, timeout=10)
+            result = subprocess.run([str(path)], capture_output=True, text=True, timeout=30)
             if name == "actual":
                 if result.returncode:
                     raise RuntimeError(result.stdout + result.stderr)

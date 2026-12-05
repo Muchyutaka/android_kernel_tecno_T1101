@@ -74,21 +74,25 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Ensure clang is available
+      - name: Ensure clang and dtc are available
         run: |
           set -eu
-          if ! command -v clang >/dev/null 2>&1; then
+          pkgs=""
+          command -v clang >/dev/null 2>&1 || pkgs="$pkgs clang"
+          command -v dtc >/dev/null 2>&1 || pkgs="$pkgs device-tree-compiler"
+          if [ -n "$pkgs" ]; then
             sudo apt-get update -q
-            sudo apt-get install -yq clang
+            sudo apt-get install -yq $pkgs
           fi
           clang --version | head -n 1
+          dtc --version | head -n 1
 
       - name: Run kernel host test suite
         env:
-          ASAN_OPTIONS: detect_leaks=0
+          ASAN_OPTIONS: detect_leaks=0:symbolize=0
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/clang-bin"
           ln -sf "$(command -v clang)" "$RUNNER_TEMP/clang-bin/cc"
           ln -sf "$(command -v clang)" "$RUNNER_TEMP/clang-bin/clang"
-          python3 -B mindone/tests/run-checks.py --tree . --compiler-dir "$RUNNER_TEMP/clang-bin" --jobs 4 --allow "pinctrl-mt6789=requires pre-migration fork git revision absent in squashed public snapshots"
+          python3 -B mindone/tests/run-checks.py --tree . --compiler-dir "$RUNNER_TEMP/clang-bin" --jobs "$(nproc)" --allow "pinctrl-mt6789=requires pre-migration fork git revision absent in squashed public snapshots"

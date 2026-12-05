@@ -739,11 +739,15 @@ static void nicProcessDefaultAbnormalInterrupt(IN struct ADAPTER *prAdapter)
 
 	prAdapter->prGlueInfo->IsrAbnormalCnt++;
 #if CFG_SUPPORT_WAKEUP_REASON_DEBUG
+	if (!(prAdapter->u4IntStatus &
+	      (WHISR_RX0_DONE_INT | WHISR_RX1_DONE_INT)) &&
+	    kalIsWakeupByWlan(prAdapter)) {
 #if CFG_SUPPORT_WAKEUP_STATISTICS
-	if (kalIsWakeupByWlan(prAdapter))
 		nicUpdateWakeupStatistics(prAdapter, ABNORMAL_INT);
 #endif
-#endif /* fos_change end */
+		DBGLOG(RX, STATE, "ABNORMAL_INT wakeup host\n");
+	}
+#endif
 
 	halProcessAbnormalInterrupt(prAdapter);
 	glSetRstReason(RST_PROCESS_ABNORMAL_INT);
@@ -802,13 +806,16 @@ void nicProcessSoftwareInterrupt(IN struct ADAPTER
 	prAdapter->prGlueInfo->IsrSoftWareCnt++;
 	if (halIsHifStateSuspend(prAdapter))
 		DBGLOG(RX, WARN, "suspend SW INT\n");
-/* fos_change begin */
 #if CFG_SUPPORT_WAKEUP_REASON_DEBUG
+	if (!(prAdapter->u4IntStatus &
+	      (WHISR_RX0_DONE_INT | WHISR_RX1_DONE_INT)) &&
+	    kalIsWakeupByWlan(prAdapter)) {
 #if CFG_SUPPORT_WAKEUP_STATISTICS
-		if (kalIsWakeupByWlan(prAdapter))
-			nicUpdateWakeupStatistics(prAdapter, SOFTWARE_INT);
+		nicUpdateWakeupStatistics(prAdapter, SOFTWARE_INT);
 #endif
-#endif /* fos_change end */
+		DBGLOG(RX, STATE, "SW_INT wakeup host\n");
+	}
+#endif
 	halProcessSoftwareInterrupt(prAdapter);
 }				/* end of nicProcessSoftwareInterrupt() */
 

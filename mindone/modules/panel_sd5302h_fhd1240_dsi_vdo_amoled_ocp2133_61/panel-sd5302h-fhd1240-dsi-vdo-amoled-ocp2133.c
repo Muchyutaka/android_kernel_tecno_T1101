@@ -62,6 +62,7 @@
 #include <drm/drm_panel.h>
 
 #include <video/mipi_display.h>
+#include <mindone/dsi-panel-select.h>
 #include "adapter.h"
 
 #define CONFIG_MTK_PANEL_EXT
@@ -471,7 +472,7 @@ static void mindone_panel_pm_release(void *data)
 static int lcm_probe(struct mipi_dsi_device *dsi)
 {
 	struct device *dev = &dsi->dev;
-	struct device_node *dsi_node, *remote_node = NULL, *endpoint;
+	struct device_node *dsi_node, *remote_node = NULL;
 	struct device_node *backlight;
 	struct lcm *ctx;
 	int ret;
@@ -479,22 +480,19 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 
 	dsi_node = of_get_parent(dev->of_node);
 	if (dsi_node) {
-		endpoint = of_graph_get_next_endpoint(dsi_node, NULL);
-		if (endpoint) {
-			remote_node = of_graph_get_remote_port_parent(endpoint);
-			if (!remote_node) {
-				dev_info(dev, "No panel connected,skip probe lcm\n");
-				return -ENODEV;
-			}
+		remote_node = mindone_dsi_get_active_panel(dsi_node);
+		of_node_put(dsi_node);
+		if (!remote_node) {
+			dev_info(dev, "No panel connected,skip probe lcm\n");
+			return -ENODEV;
 		}
 	}
 	if (remote_node != dev->of_node) {
-		/* Real string (confirmed via `strings` on the stock .ko) is
-		 * "%s:sd5302h + skip probe due to not current lcm" -- the
-		 * panel name is a literal baked into the format string. */
+		of_node_put(remote_node);
 		dev_info(dev, "%s:sd5302h + skip probe due to not current lcm\n", __func__);
 		return -ENODEV;
 	}
+	of_node_put(remote_node);
 
 	ctx = devm_kzalloc(dev, sizeof(struct lcm), GFP_KERNEL);
 	if (!ctx)

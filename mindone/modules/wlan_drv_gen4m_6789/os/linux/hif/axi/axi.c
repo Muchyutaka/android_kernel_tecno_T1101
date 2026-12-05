@@ -80,6 +80,8 @@
 
 #include <linux/mm.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
+#include <linux/suspend.h>
 #include <linux/ioport.h>
 #include <linux/interrupt.h>
 #ifndef CONFIG_X86
@@ -958,16 +960,91 @@ static void mtk_axi_remove(IN struct platform_device *pdev)
 	return;
 }
 
+#ifndef CONFIG_PM_SLEEP
 static int mtk_axi_suspend(IN struct platform_device *pdev,
 	IN pm_message_t state)
 {
 	return 0;
 }
+#endif
 
 int mtk_axi_resume(IN struct platform_device *pdev)
 {
 	return 0;
 }
+
+#ifdef CONFIG_PM_SLEEP
+static int mtk_axi_suspend_noirq(struct device *dev)
+{
+	struct GLUE_INFO *prGlueInfo;
+
+	if (kalHaltTryLock())
+		return 0;
+
+	if (!kalIsHalted()) {
+		prGlueInfo = wlanGetGlueInfo();
+		if (prGlueInfo && prGlueInfo->u4ReadyFlag &&
+		    prGlueInfo->prAdapter)
+			set_bit(SUSPEND_FLAG_FOR_WAKEUP_REASON,
+				&prGlueInfo->prAdapter->ulSuspendFlag);
+	}
+
+	kalHaltUnlock();
+	return 0;
+}
+
+static int mtk_axi_resume_noirq(struct device *dev)
+{
+	struct GLUE_INFO *prGlueInfo;
+	unsigned int wake_irq;
+
+	if (kalHaltTryLock())
+		return 0;
+
+	if (!kalIsHalted()) {
+		prGlueInfo = wlanGetGlueInfo();
+		if (prGlueInfo && prGlueInfo->u4ReadyFlag &&
+		    prGlueInfo->prAdapter) {
+			wake_irq = pm_wakeup_irq();
+			if (wake_irq != 0 &&
+			    wake_irq != prGlueInfo->rHifInfo.u4IrqId
+#if (CFG_SUPPORT_CONNINFRA == 1)
+			    && wake_irq != prGlueInfo->rHifInfo.u4IrqId_1
+#endif
+			    )
+				clear_bit(SUSPEND_FLAG_FOR_WAKEUP_REASON,
+					  &prGlueInfo->prAdapter->ulSuspendFlag);
+		}
+	}
+
+	kalHaltUnlock();
+	return 0;
+}
+
+static void mtk_axi_complete(struct device *dev)
+{
+	struct GLUE_INFO *prGlueInfo;
+
+	if (kalHaltTryLock())
+		return;
+
+	if (!kalIsHalted()) {
+		prGlueInfo = wlanGetGlueInfo();
+		if (prGlueInfo && prGlueInfo->u4ReadyFlag &&
+		    prGlueInfo->prAdapter && pm_wakeup_irq() == 0)
+			clear_bit(SUSPEND_FLAG_FOR_WAKEUP_REASON,
+				  &prGlueInfo->prAdapter->ulSuspendFlag);
+	}
+
+	kalHaltUnlock();
+}
+
+static const struct dev_pm_ops mtk_axi_pm_ops = {
+	.suspend_noirq = mtk_axi_suspend_noirq,
+	.resume_noirq = mtk_axi_resume_noirq,
+	.complete = mtk_axi_complete,
+};
+#endif
 
 /*----------------------------------------------------------------------------*/
 /*!
@@ -992,8 +1069,12 @@ uint32_t glRegisterBus(probe_card pfProbe, remove_card pfRemove)
 	mtk_axi_driver.probe = mtk_axi_probe;
 	mtk_axi_driver.remove = mtk_axi_remove;
 
+#ifdef CONFIG_PM_SLEEP
+	mtk_axi_driver.driver.pm = &mtk_axi_pm_ops;
+#else
 	mtk_axi_driver.suspend = mtk_axi_suspend;
 	mtk_axi_driver.resume = mtk_axi_resume;
+#endif
 
 	ret = (platform_driver_register(&mtk_axi_driver) == 0) ?
 			WLAN_STATUS_SUCCESS : WLAN_STATUS_FAILURE;

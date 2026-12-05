@@ -164,6 +164,77 @@ static void case_eta_suspend_resume(void)
 	assert(sim.psy_changed_calls == 3);
 }
 
+static void case_eta_otg_suspend_resume(void)
+{
+	struct i2c_client client = {};
+	struct eta6965_device eta = {};
+	struct eta6965_platform binding = {};
+	struct power_supply psy = {};
+	struct regulator_dev rdev = {};
+	struct wakeup_source ws = {};
+
+	sim_reset();
+	eta6965_binding_lock.rank = 1;
+	mutex_init(&eta.lock);
+	eta.lock.rank = 2;
+	eta.client = &client;
+	eta.dev = &client.dev;
+	eta.ws = &ws;
+	client.dev.drvdata = &eta;
+	binding.eta = &eta;
+	binding.psy = &psy;
+	binding.rdev = &rdev;
+	binding.active = true;
+	psy.drvdata = &binding;
+	eta6965_otg_binding = &binding;
+
+	assert(eta_regulator_enable(&rdev) == 0);
+	assert(sim.eta_otg_hw && sim.eta_otg_calls == 1);
+	assert(eta_regulator_is_enabled(&rdev) == 1);
+
+	sim.eta_reg08 = 0xe0;
+	assert(eta6965_suspend(&client.dev) == 0);
+	assert(eta.suspended);
+
+	assert(eta_regulator_disable(&rdev) == 0);
+	assert(sim.eta_otg_hw && sim.eta_otg_calls == 1);
+	assert(eta.otg_pending && !eta.otg_desired);
+	assert(eta_regulator_is_enabled(&rdev) == 0);
+	assert(sim.psy_changed_calls == 0);
+
+	assert(eta6965_resume(&client.dev) == 0);
+	assert(!eta.suspended && !eta.otg_pending);
+	assert(!sim.eta_otg_hw && sim.eta_otg_calls == 2);
+	assert(sim.psy_changed_calls == 1 && sim.eta_ws_events == 1);
+	assert(eta_regulator_is_enabled(&rdev) == 0);
+
+	assert(eta6965_suspend(&client.dev) == 0);
+	assert(eta_regulator_enable(&rdev) == 0);
+	assert(eta_regulator_disable(&rdev) == 0);
+	assert(eta_regulator_enable(&rdev) == 0);
+	assert(eta.otg_pending && eta.otg_desired);
+	assert(eta_regulator_is_enabled(&rdev) == 1);
+	assert(sim.eta_otg_calls == 2);
+
+	assert(eta6965_resume(&client.dev) == 0);
+	assert(!eta.otg_pending && sim.eta_otg_hw && sim.eta_otg_calls == 3);
+	assert(sim.psy_changed_calls == 2 && sim.eta_ws_events == 2);
+	assert(eta_regulator_is_enabled(&rdev) == 1);
+
+	assert(eta6965_suspend(&client.dev) == 0);
+	assert(eta_regulator_is_enabled(&rdev) == -ENODATA);
+	assert(eta6965_resume(&client.dev) == 0);
+	assert(sim.eta_otg_calls == 3 && sim.psy_changed_calls == 2);
+
+	assert(eta6965_suspend(&client.dev) == 0);
+	assert(eta_regulator_disable(&rdev) == 0);
+	sim.eta_otg_err = -EIO;
+	assert(eta6965_resume(&client.dev) == 0);
+	assert(!eta.otg_pending && sim.eta_otg_calls == 4);
+	assert(sim.psy_changed_calls == 3);
+	sim.eta_otg_err = 0;
+}
+
 int main(int argc, char **argv)
 {
 	assert(argc == 2);
@@ -175,6 +246,8 @@ int main(int argc, char **argv)
 		case_silent_attach_in_sleep();
 	else if (!strcmp(argv[1], "eta-suspend-resume"))
 		case_eta_suspend_resume();
+	else if (!strcmp(argv[1], "eta-otg-suspend-resume"))
+		case_eta_otg_suspend_resume();
 	else
 		return 2;
 	printf("PASS %s\n", argv[1]);

@@ -2464,8 +2464,6 @@ INT32 mtk_wcn_stp_dbg_dump_package(VOID)
 		    mtk_wcn_stp_get_wmt_trg_assert() == 0) {
 			if (mtk_wcn_stp_is_sdio_mode()) {
 				stp_dbg_dmp_print(g_mtkstp_dbg);
-				STP_INFO_FUNC("STP_SDIO TX data dump start\n");
-				stp_sdio_txdbg_dump();
 			} else {
 				mtk_wcn_consys_stp_btif_logger_ctrl(BTIF_DUMP_BTIF_REG);
 				mtk_wcn_consys_stp_btif_logger_ctrl(BTIF_DUMP_LOG);
@@ -3542,11 +3540,7 @@ VOID mtk_wcn_stp_dbg_pkt_log(INT32 type, INT32 dir)
 
 VOID mtk_stp_sdio_retry_flag_ctrl(INT32 flag)
 {
-	if (flag) {
-		if (flag != wmt_dbg_sdio_retry_ctrl)
-			flag = wmt_dbg_sdio_retry_ctrl;
-	}
-	stp_sdio_retry_flag_ctrl(flag == 0 ? 0 : 1);
+	(void)flag;
 }
 
 VOID mtk_stp_dbg_sdio_retry_flag_ctrl(INT32 flag)
@@ -3556,12 +3550,11 @@ VOID mtk_stp_dbg_sdio_retry_flag_ctrl(INT32 flag)
 
 INT32 mtk_stp_sdio_retry_flag_get(VOID)
 {
-	return stp_sdio_retry_flag_get();
+	return 0;
 }
 
 VOID mtk_stp_dump_sdio_register(VOID)
 {
-	stp_sdio_dump_register();
 }
 
 INT32 mtk_stp_dbg_dmp_append(PUINT8 buf, INT32 max_len)

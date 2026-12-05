@@ -604,7 +604,7 @@ INT32 stp_dbg_core_dump(INT32 dump_sink)
 	chip_type = wmt_detect_get_chip_type();
 	switch (chip_type) {
 	case WMT_CHIP_TYPE_COMBO:
-		ret = stp_dbg_combo_core_dump(dump_sink);
+		ret = -EOPNOTSUPP;
 		break;
 	case WMT_CHIP_TYPE_SOC:
 		ret = stp_dbg_soc_core_dump(dump_sink);
@@ -2076,7 +2076,6 @@ INT32 stp_dbg_poll_cpupcr(UINT32 times, UINT32 sleep, UINT32 cmd)
 
 	switch (chip_type) {
 	case WMT_CHIP_TYPE_COMBO:
-		stp_dbg_combo_poll_cpupcr(times, sleep, cmd);
 		break;
 	case WMT_CHIP_TYPE_SOC:
 		stp_dbg_soc_poll_cpupcr(times, sleep, cmd);
@@ -2477,7 +2476,7 @@ PUINT8 stp_dbg_id_to_task(UINT32 id)
 	chip_type = wmt_detect_get_chip_type();
 	switch (chip_type) {
 	case WMT_CHIP_TYPE_COMBO:
-		task_id = stp_dbg_combo_id_to_task(id);
+		task_id = NULL;
 		break;
 	case WMT_CHIP_TYPE_SOC:
 		task_id = stp_dbg_soc_id_to_task(id);

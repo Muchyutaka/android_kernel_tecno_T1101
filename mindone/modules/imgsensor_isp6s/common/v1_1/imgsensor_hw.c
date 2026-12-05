@@ -46,6 +46,13 @@ char * const imgsensor_prj_names[] = {
 };
 
 #define IMGSENSOR_HW_POWER_WAIT_MS 500
+#define IMGSENSOR_HW_WARM_HOLD_MAX_MS 5000
+
+static unsigned int warm_hold_ms = 1500;
+module_param(warm_hold_ms, uint, 0644);
+MODULE_PARM_DESC(warm_hold_ms, "Deferred power-off hold in ms for warm flip handoff");
+
+static struct IMGSENSOR_HW *g_imgsensor_hw;
 
 static BLOCKING_NOTIFIER_HEAD(imgsensor_power_chain);
 
@@ -74,6 +81,8 @@ static void imgsensor_power_notify(unsigned long action,
 	blocking_notifier_call_chain(&imgsensor_power_chain, action, &event);
 }
 
+static void imgsensor_hw_warm_off_work_fn(struct work_struct *work);
+
 enum IMGSENSOR_RETURN imgsensor_hw_init(struct IMGSENSOR_HW *phw)
 {
 	struct IMGSENSOR_HW_SENSOR_POWER      *psensor_pwr;
@@ -91,7 +100,14 @@ enum IMGSENSOR_RETURN imgsensor_hw_init(struct IMGSENSOR_HW *phw)
 	mutex_init(&phw->common.pinctrl_mutex);
 	mutex_init(&phw->power_mutex);
 	init_waitqueue_head(&phw->power_wait);
+	INIT_DELAYED_WORK(&phw->warm_off_work, imgsensor_hw_warm_off_work_fn);
 	phw->power_owner = IMGSENSOR_SENSOR_IDX_NONE;
+	phw->rail_owner_idx = IMGSENSOR_SENSOR_IDX_NONE;
+	phw->warm_pending = false;
+	phw->last_reopen_warm = false;
+	phw->warm_platform_seq = NULL;
+	phw->warm_sensor_name[0] = '\0';
+	g_imgsensor_hw = phw;
 
 	memset(str_prop_name, 0, sizeof(str_prop_name));
 	snprintf(str_prop_name, sizeof(str_prop_name),
@@ -249,6 +265,7 @@ enum IMGSENSOR_RETURN imgsensor_hw_release_all(struct IMGSENSOR_HW *phw)
 {
 	int i;
 
+	imgsensor_hw_warm_flush(phw);
 	for (i = 0; i < IMGSENSOR_HW_ID_MAX_NUM; i++) {
 		if (phw->pdev[i]->release != NULL)
 			(phw->pdev[i]->release)(phw->pdev[i]->pinstance);
@@ -361,6 +378,75 @@ static enum IMGSENSOR_RETURN imgsensor_hw_power_sequence(
 	return ret;
 }
 
+static enum IMGSENSOR_RETURN imgsensor_hw_power_off_locked(
+		struct IMGSENSOR_HW *phw,
+		enum IMGSENSOR_SENSOR_IDX rail_idx,
+		struct IMGSENSOR_HW_POWER_SEQ *platform_seq,
+		char *name)
+{
+	enum IMGSENSOR_RETURN platform_ret;
+	enum IMGSENSOR_RETURN sensor_ret;
+	char rail_str[LENGTH_FOR_SNPRINTF];
+
+	snprintf(rail_str, sizeof(rail_str), "%d", rail_idx);
+	imgsensor_power_notify(IMGSENSOR_POWER_OFF, rail_idx,
+			       IMGSENSOR_HW_PIN_NONE);
+	platform_ret = imgsensor_hw_power_sequence(phw, rail_idx,
+		IMGSENSOR_HW_POWER_STATUS_OFF, platform_seq, rail_str, true);
+	sensor_ret = imgsensor_hw_power_sequence(phw, rail_idx,
+		IMGSENSOR_HW_POWER_STATUS_OFF, sensor_power_sequence, name, false);
+	phw->rail_owner_idx = IMGSENSOR_SENSOR_IDX_NONE;
+	WRITE_ONCE(phw->power_owner, IMGSENSOR_SENSOR_IDX_NONE);
+	WRITE_ONCE(phw->last_reopen_warm, false);
+	wake_up_all(&phw->power_wait);
+	return platform_ret != IMGSENSOR_RETURN_SUCCESS ? platform_ret : sensor_ret;
+}
+
+static void imgsensor_hw_warm_off_work_fn(struct work_struct *work)
+{
+	struct IMGSENSOR_HW *phw = container_of(to_delayed_work(work),
+						struct IMGSENSOR_HW,
+						warm_off_work);
+
+	mutex_lock(&phw->power_mutex);
+	if (phw->warm_pending) {
+		WRITE_ONCE(phw->warm_pending, false);
+		imgsensor_hw_power_off_locked(phw, phw->rail_owner_idx,
+					      phw->warm_platform_seq,
+					      phw->warm_sensor_name);
+	}
+	mutex_unlock(&phw->power_mutex);
+}
+
+void imgsensor_hw_warm_flush(struct IMGSENSOR_HW *phw)
+{
+	if (!phw)
+		return;
+	cancel_delayed_work_sync(&phw->warm_off_work);
+	mutex_lock(&phw->power_mutex);
+	if (phw->warm_pending) {
+		WRITE_ONCE(phw->warm_pending, false);
+		imgsensor_hw_power_off_locked(phw, phw->rail_owner_idx,
+					      phw->warm_platform_seq,
+					      phw->warm_sensor_name);
+	}
+	mutex_unlock(&phw->power_mutex);
+}
+
+bool imgsensor_hw_consume_warm_reopen(void)
+{
+	struct IMGSENSOR_HW *phw = g_imgsensor_hw;
+	bool warm;
+
+	if (!phw)
+		return false;
+	mutex_lock(&phw->power_mutex);
+	warm = phw->last_reopen_warm;
+	phw->last_reopen_warm = false;
+	mutex_unlock(&phw->power_mutex);
+	return warm;
+}
+
 static bool imgsensor_hw_power_held(struct IMGSENSOR_HW *phw,
 				    enum IMGSENSOR_SENSOR_IDX sensor_idx)
 {
@@ -381,6 +467,7 @@ enum IMGSENSOR_RETURN imgsensor_hw_power(
 	enum IMGSENSOR_RETURN sensor_ret;
 	enum IMGSENSOR_RETURN ret;
 	unsigned long start;
+	unsigned int hold_ms;
 	char *name;
 	char str_index[LENGTH_FOR_SNPRINTF];
 
@@ -406,23 +493,43 @@ enum IMGSENSOR_RETURN imgsensor_hw_power(
 		platform_sequence = platform_power_sequence;
 
 	mutex_lock(&phw->power_mutex);
+retry_warm:
+	if (pwr_status == IMGSENSOR_HW_POWER_STATUS_ON && phw->warm_pending) {
+		WRITE_ONCE(phw->warm_pending, false);
+		cancel_delayed_work(&phw->warm_off_work);
+		if (!strcmp(phw->warm_sensor_name, name)) {
+			WRITE_ONCE(phw->power_owner, sensor_idx);
+			phw->last_reopen_warm = true;
+			pr_info("%s: warm handoff sensor %d -> %d (%s)\n",
+				__func__, phw->rail_owner_idx, sensor_idx, name);
+			ret = IMGSENSOR_RETURN_SUCCESS;
+			goto unlock;
+		}
+		imgsensor_hw_power_off_locked(phw, phw->rail_owner_idx,
+					      phw->warm_platform_seq,
+					      phw->warm_sensor_name);
+	}
 	if (pwr_status == IMGSENSOR_HW_POWER_STATUS_ON &&
 	    imgsensor_hw_power_held(phw, sensor_idx)) {
 		unsigned long deadline = jiffies + msecs_to_jiffies(IMGSENSOR_HW_POWER_WAIT_MS);
 
 		owner = phw->power_owner;
 		start = jiffies;
-		while (imgsensor_hw_power_held(phw, sensor_idx)) {
+		while (imgsensor_hw_power_held(phw, sensor_idx) &&
+		       !READ_ONCE(phw->warm_pending)) {
 			long rem = (long)(deadline - jiffies);
 
 			if (rem <= 0)
 				break;
 			mutex_unlock(&phw->power_mutex);
 			wait_event_timeout(phw->power_wait,
-					   !imgsensor_hw_power_held(phw, sensor_idx),
+					   !imgsensor_hw_power_held(phw, sensor_idx) ||
+					   READ_ONCE(phw->warm_pending),
 					   rem);
 			mutex_lock(&phw->power_mutex);
 		}
+		if (phw->warm_pending)
+			goto retry_warm;
 		if (!imgsensor_hw_power_held(phw, sensor_idx))
 			pr_info("%s: sensor %d waited %u ms for sensor %d to release the shared supplies\n",
 				__func__, sensor_idx, jiffies_to_msecs(jiffies - start), owner);
@@ -435,41 +542,56 @@ enum IMGSENSOR_RETURN imgsensor_hw_power(
 		goto unlock;
 	}
 	if (pwr_status == IMGSENSOR_HW_POWER_STATUS_OFF &&
-	    phw->power_owner != sensor_idx) {
+	    (phw->power_owner != sensor_idx || phw->warm_pending)) {
 		ret = IMGSENSOR_RETURN_SUCCESS;
 		goto unlock;
 	}
-	if (pwr_status == IMGSENSOR_HW_POWER_STATUS_OFF)
-		imgsensor_power_notify(IMGSENSOR_POWER_OFF, sensor_idx,
-				       IMGSENSOR_HW_PIN_NONE);
+	if (pwr_status == IMGSENSOR_HW_POWER_STATUS_OFF) {
+		hold_ms = min_t(unsigned int, READ_ONCE(warm_hold_ms),
+				IMGSENSOR_HW_WARM_HOLD_MAX_MS);
+		if (hold_ms > 0 && !strcmp(name, "imx766_mipi_raw") &&
+		    phw->rail_owner_idx != IMGSENSOR_SENSOR_IDX_NONE) {
+			WRITE_ONCE(phw->warm_pending, true);
+			phw->warm_platform_seq = platform_sequence;
+			strscpy(phw->warm_sensor_name, name,
+				sizeof(phw->warm_sensor_name));
+			mod_delayed_work(system_wq, &phw->warm_off_work,
+					 msecs_to_jiffies(hold_ms));
+			wake_up_all(&phw->power_wait);
+			ret = IMGSENSOR_RETURN_SUCCESS;
+			goto unlock;
+		}
+		ret = imgsensor_hw_power_off_locked(
+			phw,
+			phw->rail_owner_idx != IMGSENSOR_SENSOR_IDX_NONE ?
+			phw->rail_owner_idx : sensor_idx,
+			platform_sequence, name);
+		goto unlock;
+	}
 
+	phw->last_reopen_warm = false;
 	platform_ret = imgsensor_hw_power_sequence(phw, sensor_idx, pwr_status,
 		platform_sequence, str_index, true);
-	if (pwr_status == IMGSENSOR_HW_POWER_STATUS_ON &&
-	    platform_ret != IMGSENSOR_RETURN_SUCCESS) {
+	if (platform_ret != IMGSENSOR_RETURN_SUCCESS) {
 		ret = platform_ret;
 		goto notify;
 	}
 
 	sensor_ret = imgsensor_hw_power_sequence(phw, sensor_idx, pwr_status,
 		sensor_power_sequence, name, false);
-	if (pwr_status == IMGSENSOR_HW_POWER_STATUS_ON &&
-	    sensor_ret != IMGSENSOR_RETURN_SUCCESS)
+	if (sensor_ret != IMGSENSOR_RETURN_SUCCESS)
 		imgsensor_hw_power_sequence(phw, sensor_idx,
 			IMGSENSOR_HW_POWER_STATUS_OFF, platform_sequence, str_index, true);
 
 	ret = platform_ret != IMGSENSOR_RETURN_SUCCESS ? platform_ret : sensor_ret;
-	if (pwr_status == IMGSENSOR_HW_POWER_STATUS_OFF) {
-		WRITE_ONCE(phw->power_owner, IMGSENSOR_SENSOR_IDX_NONE);
-		wake_up_all(&phw->power_wait);
-	} else if (ret == IMGSENSOR_RETURN_SUCCESS) {
+	if (ret == IMGSENSOR_RETURN_SUCCESS) {
+		phw->rail_owner_idx = sensor_idx;
 		WRITE_ONCE(phw->power_owner, sensor_idx);
 	}
 notify:
-	if (pwr_status == IMGSENSOR_HW_POWER_STATUS_ON)
-		imgsensor_power_notify(ret == IMGSENSOR_RETURN_SUCCESS ?
-				       IMGSENSOR_POWER_ON : IMGSENSOR_POWER_OFF,
-				       sensor_idx, IMGSENSOR_HW_PIN_NONE);
+	imgsensor_power_notify(ret == IMGSENSOR_RETURN_SUCCESS ?
+			       IMGSENSOR_POWER_ON : IMGSENSOR_POWER_OFF,
+			       sensor_idx, IMGSENSOR_HW_PIN_NONE);
 unlock:
 	mutex_unlock(&phw->power_mutex);
 	return ret;

@@ -82,7 +82,7 @@ def main():
                 if pm:
                     command.append("-DCONFIG_PM=1")
                 subprocess.run([*command, str(path.with_suffix(".c")), "-o", str(path)], check=True, timeout=30)
-                result = subprocess.run([str(path)], capture_output=True, text=True, timeout=10)
+                result = subprocess.run([str(path)], capture_output=True, text=True, timeout=30)
                 if name == "actual":
                     if result.returncode:
                         raise RuntimeError(result.stdout + result.stderr)

@@ -1036,68 +1036,8 @@ INT32 wmt_ctrl_sdio_hw(P_WMT_CTRL_DATA pWmtCtrlData)
 
 INT32 wmt_ctrl_sdio_func(P_WMT_CTRL_DATA pWmtCtrlData)
 {
-	INT32 iRet = -1;
-	UINT32 statBit = WMT_STAT_SDIO_WIFI_ON;
-	INT32 retry = 10;
-	P_DEV_WMT pDev = &gDevWmt;	/* single instance */
-	WMT_SDIO_FUNC_TYPE sdioFuncType = pWmtCtrlData->au4CtrlData[0];
-	UINT32 u4On = pWmtCtrlData->au4CtrlData[1];
-
-	if (sdioFuncType >= WMT_SDIO_FUNC_MAX) {
-		WMT_ERR_FUNC("CTRL_SDIO_FUNC, invalid func type (%d)\n", sdioFuncType);
-		return -1;
-	}
-
-	if (sdioFuncType == WMT_SDIO_FUNC_STP)
-		statBit = WMT_STAT_SDIO_STP_ON;
-
-	if (u4On) {
-		if (osal_test_bit(statBit, &pDev->state)) {
-			WMT_WARN_FUNC("CTRL_SDIO_FUNC(%d) but already ON\n", sdioFuncType);
-			iRet = 0;
-		} else {
-			while (retry-- > 0 && iRet != 0) {
-				if (iRet) {
-					/* sleep 150ms before sdio slot ON ready */
-					osal_sleep_ms(150);
-				}
-				iRet =
-				    mtk_wcn_hif_sdio_wmt_control(sdioFuncType, MTK_WCN_BOOL_TRUE);
-				if (iRet == HIF_SDIO_ERR_NOT_PROBED) {
-					/* not probed case, retry */
-					continue;
-				} else if (iRet == HIF_SDIO_ERR_CLT_NOT_REG) {
-					/* For WiFi, client not reg yet, no need to retry,
-					 * WiFi function can work any time when wlan.ko is insert into system
-					 */
-					iRet = 0;
-				} else {
-					/* other fail cases, stop */
-					break;
-				}
-			}
-			if (iRet)
-				WMT_ERR_FUNC
-				    ("mtk_wcn_hif_sdio_wmt_control(%d, TRUE) fail(%d) retry(%d)\n",
-				     sdioFuncType, iRet, retry);
-			else
-				osal_set_bit(statBit, &pDev->state);
-		}
-	} else {
-		if (osal_test_bit(statBit, &pDev->state)) {
-			iRet = mtk_wcn_hif_sdio_wmt_control(sdioFuncType, MTK_WCN_BOOL_FALSE);
-			if (iRet)
-				WMT_ERR_FUNC("mtk_wcn_hif_sdio_wmt_control(%d, FALSE) fail(%d)\n",
-					     sdioFuncType, iRet);
-			/*any way, set to OFF state */
-			osal_clear_bit(statBit, &pDev->state);
-		} else {
-			WMT_WARN_FUNC("CTRL_SDIO_FUNC(%d) but already OFF\n", sdioFuncType);
-			iRet = 0;
-		}
-	}
-
-	return iRet;
+	(void)pWmtCtrlData;
+	return -EOPNOTSUPP;
 }
 
 #if 0

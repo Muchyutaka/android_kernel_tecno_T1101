@@ -469,11 +469,28 @@ static ULONG count_last_access_btif;
 static ULONG count_last_access_uart;
 static ULONG jiffies_last_poll;
 
-static INT32 wmt_dev_tra_sdio_update(VOID)
+static INT32 wmt_dev_parse_dynamic_dump(const UINT8 *pBuf, UINT32 bufLen, UINT32 int_buf[10])
 {
-	count_last_access_sdio += 1;
-	/* WMT_INFO_FUNC("jiffies_last_access_sdio: jiffies = %ul\n", jiffies); */
+	UINT32 i = 0, j = 0, k = 0;
+	INT8 Buffer[10][11];
+	INT32 iRet = 0;
 
+	memset(Buffer, 0, sizeof(Buffer));
+	for (i = 0; i < bufLen && pBuf[i] != '\0' && j < 10; i++) {
+		if (pBuf[i] == '/') {
+			k = 0;
+			j++;
+		} else if (isascii(pBuf[i])) {
+			if (k >= sizeof(Buffer[0]) - 1)
+				return -EINVAL;
+			Buffer[j][k++] = pBuf[i];
+		}
+	}
+	for (i = 0; i < j; i++) {
+		iRet = kstrtou32(Buffer[i], 0, &int_buf[i]);
+		if (iRet)
+			return iRet;
+	}
 	return 0;
 }
 
@@ -1142,6 +1159,7 @@ LONG WMT_unlocked_ioctl(struct file *filp, UINT32 cmd, ULONG arg)
 				iRet = -EFAULT;
 				break;
 			}
+			wMtPatchInfo.patchName[sizeof(wMtPatchInfo.patchName) - 1] = '\0';
 			if (wMtPatchInfo.dowloadSeq > pAtchNum || wMtPatchInfo.dowloadSeq == 0) {
 				WMT_ERR_FUNC("dowloadSeq num(%u) > %u or == 0!\n", wMtPatchInfo.dowloadSeq, pAtchNum);
 				iRet = -EFAULT;
@@ -1248,15 +1266,14 @@ LONG WMT_unlocked_ioctl(struct file *filp, UINT32 cmd, ULONG arg)
 		break;
 	case WMT_IOCTL_DYNAMIC_DUMP_CTRL:
 		do {
-			UINT32 i = 0, j = 0, k = 0;
+			UINT32 i = 0;
 			PUINT8 pBuf = NULL;
 			UINT32 int_buf[10] = {0};
-			INT8 Buffer[10][11];
 
 			pBuf = kmalloc(DYNAMIC_DUMP_BUF + 1, GFP_KERNEL);
 			if (!pBuf) {
 				WMT_ERR_FUNC("pBuf kmalloc memory fail\n");
-				return 0;
+				return -ENOMEM;
 			}
 			if (copy_from_user(pBuf, (PVOID)arg, DYNAMIC_DUMP_BUF)) {
 				iRet = -EFAULT;
@@ -1265,24 +1282,14 @@ LONG WMT_unlocked_ioctl(struct file *filp, UINT32 cmd, ULONG arg)
 			}
 			pBuf[DYNAMIC_DUMP_BUF] = '\0';
 			WMT_INFO_FUNC("get dynamic dump data from property(%s)\n", pBuf);
-			memset(Buffer, 0, 10*11);
-			for (i = 0; i < DYNAMIC_DUMP_BUF && j <= 9; i++) {
-				if (pBuf[i] == '/') {
-					k = 0;
-					j++;
-				} else if (isascii(pBuf[i]) && k <= 10) {
-					Buffer[j][k] = pBuf[i];
-					k++;
-				}
+			iRet = wmt_dev_parse_dynamic_dump(pBuf, DYNAMIC_DUMP_BUF, int_buf);
+			if (iRet) {
+				WMT_ERR_FUNC("dynamic dump parse fail(%d)\n", iRet);
+				kfree(pBuf);
+				break;
 			}
-			for (i = 0; i < (j > 10 ? 10 : j); i++) {
-				iRet = kstrtou32(Buffer[i], 0, &int_buf[i]);
-				if (iRet) {
-					WMT_ERR_FUNC("string convert fail(%d)\n", iRet);
-					break;
-				}
+			for (i = 0; i < 10; i++)
 				WMT_INFO_FUNC("dynamic dump data buf[%d]:(0x%x)\n", i, int_buf[i]);
-			}
 			wmt_plat_set_dynamic_dumpmem(int_buf);
 			kfree(pBuf);
 		} while (0);
@@ -1296,6 +1303,7 @@ LONG WMT_unlocked_ioctl(struct file *filp, UINT32 cmd, ULONG arg)
 				iRet = -EFAULT;
 				break;
 			}
+			wmtRomPatchInfo.patchName[sizeof(wmtRomPatchInfo.patchName) - 1] = '\0';
 
 			if (wmtRomPatchInfo.type >= WMTDRV_TYPE_ANT) {
 				WMT_ERR_FUNC("rom patch type(%d) >= %d!\n",
@@ -1574,11 +1582,6 @@ static INT32 WMT_init(VOID)
 
 	osal_unsleepable_lock_init(&g_temp_query_spinlock);
 
-#if (MTK_WCN_REMOVE_KO)
-	/* called in do_common_drv_init() */
-#else
-	mtk_wcn_hif_sdio_drv_init();
-#endif
 	stp_drv_init();
 
 	ret = register_chrdev_region(devID, WMT_DEV_NUM, WMT_DRIVER_NAME);
@@ -1645,8 +1648,6 @@ static INT32 WMT_init(VOID)
 	WMT_STEP_INIT_FUNC();
 
 	chip_type = wmt_detect_get_chip_type();
-	if (chip_type == WMT_CHIP_TYPE_COMBO)
-		mtk_wcn_hif_sdio_update_cb_reg(wmt_dev_tra_sdio_update);
 
 	wmt_lib_register_thermal_ctrl_cb(wmt_dev_tm_temp_query);
 	wmt_lib_register_trigger_assert_cb(wmt_lib_trigger_assert);
@@ -1672,13 +1673,6 @@ static INT32 WMT_init(VOID)
 		WMT_DBG_FUNC("wmt register fb_notifier OK!\n");
 #endif /* CONFIG_EARLYSUSPEND */
 	WMT_DBG_FUNC("success\n");
-
-#if (MTK_WCN_REMOVE_KO)
-	/* called in do_common_drv_init() */
-#else
-	mtk_wcn_stp_uart_drv_init();
-	mtk_wcn_stp_sdio_drv_init();
-#endif
 
 	return 0;
 
@@ -1729,8 +1723,6 @@ static VOID WMT_exit(VOID)
 #endif /* CONFIG_EARLYSUSPEND */
 
 	wmt_dev_patch_info_free();
-	mtk_wcn_stp_uart_drv_exit();
-	mtk_wcn_stp_sdio_drv_exit();
 
 	wmt_dev_bgw_desense_deinit();
 
@@ -1761,7 +1753,6 @@ static VOID WMT_exit(VOID)
 	gWmtMajor = -1;
 
 	stp_drv_exit();
-	mtk_wcn_hif_sdio_driver_exit();
 	gWmtInitStatus = WMT_INIT_NOT_START;
 	WMT_INFO_FUNC("done\n");
 }

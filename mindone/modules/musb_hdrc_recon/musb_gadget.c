@@ -246,43 +246,44 @@ lock:
  */
 static void nuke(struct musb_ep *ep, const int status)
 {
-	/*struct musb           *musb = ep->musb; */
+	struct musb *musb = ep->musb;
 	struct musb_request *req = NULL;
 #ifndef CONFIG_MTK_MUSB_QMU_SUPPORT
-	void __iomem *epio = ep->musb->endpoints[ep->current_epnum].regs;
+	void __iomem *epio = musb->endpoints[ep->current_epnum].regs;
 #endif
 
 
 	ep->busy = 1;
+	if (musb->power && !is_host_active(musb)) {
 #if IS_ENABLED(CONFIG_MTK_MUSB_QMU_SUPPORT)
-	musb_flush_qmu(ep->hw_ep->epnum, (ep->is_in ? TXQ : RXQ));
+		musb_flush_qmu(ep->hw_ep->epnum, (ep->is_in ? TXQ : RXQ));
 #else
-	if (is_dma_capable() && ep->dma) {
-		struct dma_controller *c = ep->musb->dma_controller;
-		int value;
+		if (is_dma_capable() && ep->dma) {
+			struct dma_controller *c = musb->dma_controller;
+			int value;
 
-		if (ep->is_in) {
-			/*
-			 * The programming guide says that we must not clear
-			 * the DMAMODE bit before DMAENAB, so we only
-			 * clear it in the second write...
-			 */
-			musb_writew(epio, MUSB_TXCSR,
+			musb_ep_select(musb->mregs, ep->current_epnum);
+			if (ep->is_in) {
+				musb_writew(epio, MUSB_TXCSR,
 						MUSB_TXCSR_DMAMODE
 						| MUSB_TXCSR_FLUSHFIFO);
-			musb_writew(epio, MUSB_TXCSR, 0 | MUSB_TXCSR_FLUSHFIFO);
-		} else {
-			musb_writew(epio, MUSB_RXCSR, 0 | MUSB_RXCSR_FLUSHFIFO);
-			musb_writew(epio, MUSB_RXCSR, 0 | MUSB_RXCSR_FLUSHFIFO);
-		}
+				musb_writew(epio, MUSB_TXCSR,
+						0 | MUSB_TXCSR_FLUSHFIFO);
+			} else {
+				musb_writew(epio, MUSB_RXCSR,
+						0 | MUSB_RXCSR_FLUSHFIFO);
+				musb_writew(epio, MUSB_RXCSR,
+						0 | MUSB_RXCSR_FLUSHFIFO);
+			}
 
-		value = c->channel_abort(ep->dma);
-		DBG(0, "%s: %s: abort DMA --> %d\n"
-					, __func__, ep->name, value);
-		c->channel_release(ep->dma);
-		ep->dma = NULL;
-	}
+			value = c->channel_abort(ep->dma);
+			DBG(0, "%s: %s: abort DMA --> %d\n"
+						, __func__, ep->name, value);
+			c->channel_release(ep->dma);
+			ep->dma = NULL;
+		}
 #endif
+	}
 	while (!list_empty(&ep->req_list)) {
 		req = list_first_entry(&ep->req_list,
 					struct musb_request, list);
@@ -1324,6 +1325,10 @@ static int musb_gadget_enable
 
 	spin_lock_irqsave(&musb->lock, flags);
 
+	if (is_host_active(musb) || !musb->power) {
+		status = -ESHUTDOWN;
+		goto fail;
+	}
 	if (musb_ep->desc) {
 		status = -EBUSY;
 		goto fail;
@@ -1522,42 +1527,40 @@ static int musb_gadget_disable(struct usb_ep *ep)
 	epio = musb->endpoints[epnum].regs;
 
 	spin_lock_irqsave(&musb->lock, flags);
-	musb_ep_select(musb->mregs, epnum);
+	if (musb->power && !is_host_active(musb)) {
+		musb_ep_select(musb->mregs, epnum);
 
-	/* zero the endpoint sizes */
-	if (musb_ep->is_in) {
+		if (musb_ep->is_in) {
 #ifndef CONFIG_MTK_MUSB_QMU_SUPPORT
-		musb->intrtxe &= ~(1 << epnum);
-		musb_writew(musb->mregs, MUSB_INTRTXE, musb->intrtxe);
+			musb->intrtxe &= ~(1 << epnum);
+			musb_writew(musb->mregs, MUSB_INTRTXE, musb->intrtxe);
 #endif
-		csr = MUSB_TXCSR_FLUSHFIFO | MUSB_TXCSR_CLRDATATOG;
-		/* set twice in case of double buffering */
-		musb_writew(epio, MUSB_TXCSR, csr);
-		musb_writew(epio, MUSB_TXCSR, csr);
+			csr = MUSB_TXCSR_FLUSHFIFO | MUSB_TXCSR_CLRDATATOG;
+			musb_writew(epio, MUSB_TXCSR, csr);
+			musb_writew(epio, MUSB_TXCSR, csr);
 
-		musb_writew(epio, MUSB_TXMAXP, 0);
-	} else {
+			musb_writew(epio, MUSB_TXMAXP, 0);
+		} else {
 #ifndef CONFIG_MTK_MUSB_QMU_SUPPORT
-		musb->intrrxe &= ~(1 << epnum);
-		musb_writew(musb->mregs, MUSB_INTRRXE, musb->intrrxe);
+			musb->intrrxe &= ~(1 << epnum);
+			musb_writew(musb->mregs, MUSB_INTRRXE, musb->intrrxe);
 #endif
 
-		/* flush fifo here */
-		csr = MUSB_RXCSR_FLUSHFIFO | MUSB_RXCSR_CLRDATATOG;
-		/* set twice in case of double buffering */
-		musb_writew(epio, MUSB_RXCSR, csr);
-		musb_writew(epio, MUSB_RXCSR, csr);
+			csr = MUSB_RXCSR_FLUSHFIFO | MUSB_RXCSR_CLRDATATOG;
+			musb_writew(epio, MUSB_RXCSR, csr);
+			musb_writew(epio, MUSB_RXCSR, csr);
 
-		musb_writew(epio, MUSB_RXMAXP, 0);
+			musb_writew(epio, MUSB_RXMAXP, 0);
+		}
 	}
 
 	musb_ep->desc = NULL;
 	musb_ep->end_point.desc = NULL;
 
-	/* abort all pending DMA and requests */
 	nuke(musb_ep, -ESHUTDOWN);
 
-	schedule_work(&musb->irq_work);
+	if (!is_host_active(musb))
+		schedule_work(&musb->irq_work);
 
 	spin_unlock_irqrestore(&(musb->lock), flags);
 
@@ -1668,8 +1671,7 @@ static int musb_gadget_queue
 
 	spin_lock_irqsave(&musb->lock, lockflags);
 
-	/* don't queue if the ep is down */
-	if (!musb_ep->desc) {
+	if (!musb_ep->desc || is_host_active(musb) || !musb->power) {
 		DBG(2,
 			"req %p queued to %s while ep %s\n",
 			req, ep->name, "disabled");
@@ -1803,8 +1805,8 @@ static int musb_gadget_dequeue(struct usb_ep *ep, struct usb_request *request)
 		goto done;
 	}
 
-	/* if the hardware doesn't have the request, easy ... */
-	if (musb_ep->req_list.next != &req->list || musb_ep->busy)
+	if (musb_ep->req_list.next != &req->list || musb_ep->busy ||
+			!musb->power || is_host_active(musb))
 		musb_g_giveback(musb_ep, request, -ECONNRESET);
 #if IS_ENABLED(CONFIG_MTK_MUSB_QMU_SUPPORT)
 	else {
@@ -1871,6 +1873,12 @@ static int musb_gadget_set_halt(struct usb_ep *ep, int value)
 
 	if (musb_ep->type == USB_ENDPOINT_XFER_ISOC) {
 		status = -EINVAL;
+		goto done;
+	}
+	if (is_host_active(musb) || !musb->power) {
+		if (!value)
+			musb_ep->wedged = 0;
+		status = -ESHUTDOWN;
 		goto done;
 	}
 
@@ -1954,7 +1962,7 @@ static int musb_gadget_fifo_status(struct usb_ep *ep)
 	void __iomem *epio = musb_ep->hw_ep->regs;
 	int retval = -EINVAL;
 
-	if (musb_ep->desc && !musb_ep->is_in) {
+	if (!musb_ep->is_in) {
 		struct musb *musb = musb_ep->musb;
 		int epnum = musb_ep->current_epnum;
 		void __iomem *mbase = musb->mregs;
@@ -1962,9 +1970,10 @@ static int musb_gadget_fifo_status(struct usb_ep *ep)
 
 		spin_lock_irqsave(&musb->lock, flags);
 
-		musb_ep_select(mbase, epnum);
-		/* FIXME return zero unless RXPKTRDY is set */
-		retval = musb_readw(epio, MUSB_RXCOUNT);
+		if (musb_ep->desc && musb->power && !is_host_active(musb)) {
+			musb_ep_select(mbase, epnum);
+			retval = musb_readw(epio, MUSB_RXCOUNT);
+		}
 
 		spin_unlock_irqrestore(&musb->lock, flags);
 	}
@@ -1984,6 +1993,10 @@ static void musb_gadget_fifo_flush(struct usb_ep *ep)
 	mbase = musb->mregs;
 
 	spin_lock_irqsave(&musb->lock, flags);
+	if (is_host_active(musb) || !musb->power) {
+		spin_unlock_irqrestore(&musb->lock, flags);
+		return;
+	}
 	musb_ep_select(mbase, (u8) epnum);
 
 #ifndef CONFIG_MTK_MUSB_QMU_SUPPORT
@@ -2139,8 +2152,14 @@ static const struct usb_ep_ops musb_ep_ops = {
 static int musb_gadget_get_frame(struct usb_gadget *gadget)
 {
 	struct musb *musb = gadget_to_musb(gadget);
+	unsigned long flags;
+	int frame = -ESHUTDOWN;
 
-	return (int)musb_readw(musb->mregs, MUSB_FRAME);
+	spin_lock_irqsave(&musb->lock, flags);
+	if (!is_host_active(musb) && musb->power)
+		frame = (int)musb_readw(musb->mregs, MUSB_FRAME);
+	spin_unlock_irqrestore(&musb->lock, flags);
+	return frame;
 }
 
 static int musb_gadget_wakeup(struct usb_gadget *gadget)
@@ -2153,6 +2172,9 @@ static int musb_gadget_wakeup(struct usb_gadget *gadget)
 	int retries;
 
 	spin_lock_irqsave(&musb->lock, flags);
+
+	if (is_host_active(musb) || !musb->power)
+		goto done;
 
 	switch (musb->xceiv->otg->state) {
 	case OTG_STATE_B_PERIPHERAL:
@@ -2234,7 +2256,7 @@ static void musb_pullup(struct musb *musb, int is_on, bool usb_in)
 	DBG(0,
 		"MUSB: gadget pull up %d start, musb->power:%d\n"
 		, is_on, musb->power);
-	if (musb->power) {
+	if (!is_host_active(musb) && musb->power) {
 		power = musb_readb(musb->mregs, MUSB_POWER);
 		if (is_on)
 			power |= (MUSB_POWER_SOFTCONN | MUSB_POWER_ENSUSPEND);
@@ -2330,9 +2352,8 @@ static int musb_gadget_pullup(struct usb_gadget *gadget, int is_on)
 		musb_pullup(musb, is_on, usb_in);
 	}
 
-	if (!musb->is_ready && is_on) {
+	if (!is_host_active(musb) && !musb->is_ready && is_on) {
 		musb->is_ready = true;
-		/* direct issue connection work if usb is forced on */
 		if (musb_force_on) {
 			DBG(0, "mt_usb_connect() on is_ready begin\n");
 			mt_usb_connect();
@@ -2567,25 +2588,21 @@ static int musb_gadget_start
 
 	DBG(2, "registering driver %s\n", driver->function);
 
+	spin_lock_irqsave(&musb->lock, flags);
+
 	musb->softconnect = 0;
 	musb->gadget_driver = driver;
-
-	spin_lock_irqsave(&musb->lock, flags);
 
 	if (is_host_active(musb)) {
 		is_active = musb->is_active;
 		state = musb->xceiv->otg->state;
-	}
-
-	/* MTK hack, leave this to connection work */
-	musb->is_active = 0;
-
-	otg_set_peripheral(otg, &musb->g);
-	musb->xceiv->otg->state = OTG_STATE_B_IDLE;
-
-	if (is_host_active(musb)) {
+		otg_set_peripheral(otg, &musb->g);
 		musb->is_active = is_active;
 		musb->xceiv->otg->state = state;
+	} else {
+		musb->is_active = 0;
+		otg_set_peripheral(otg, &musb->g);
+		musb->xceiv->otg->state = OTG_STATE_B_IDLE;
 	}
 
 	spin_unlock_irqrestore(&musb->lock, flags);
@@ -2608,105 +2625,96 @@ err:
 }
 
 #if IS_ENABLED(CONFIG_USB_G_ANDROID)
-static void stop_activity(struct musb *musb)
+static bool stop_activity(struct musb *musb)
 {
 	int i;
 	struct musb_hw_ep *hw_ep;
+	bool stopped_hw = false;
 
-	/* don't disconnect if it's not connected */
 	if (musb->g.speed != USB_SPEED_UNKNOWN)
 		musb->g.speed = USB_SPEED_UNKNOWN;
 
-	/* deactivate the hardware */
-	if (musb->power) {
-		if (musb->softconnect) {
+	if (!is_host_active(musb)) {
+		if (musb->power) {
+			if (musb->softconnect) {
+				musb->softconnect = 0;
+				musb_pullup(musb, 0, false);
+			}
+		} else {
 			musb->softconnect = 0;
-			musb_pullup(musb, 0, false);
+			musb->is_active = 0;
+			DBG(0, "%s: controller off, no register access\n", __func__);
 		}
-		musb_stop(musb);
 	} else {
 		musb->softconnect = 0;
-		musb->is_active = 0;
-		DBG(0, "%s: controller off, no register access\n", __func__);
 	}
 
-	/* killing any outstanding requests will quiesce the driver;
-	 * then report disconnect
-	 */
-	if (musb) {
-		for (i = 0, hw_ep = musb->endpoints;
-			i < musb->nr_endpoints; i++, hw_ep++) {
+	for (i = 0, hw_ep = musb->endpoints;
+		i < musb->nr_endpoints; i++, hw_ep++) {
+		if (musb->power && !is_host_active(musb))
 			musb_ep_select(musb->mregs, i);
-			if (hw_ep->is_shared_fifo /* || !epnum */) {
+		if (hw_ep->is_shared_fifo) {
+			nuke(&hw_ep->ep_in, -ESHUTDOWN);
+		} else {
+			if (hw_ep->max_packet_sz_tx)
 				nuke(&hw_ep->ep_in, -ESHUTDOWN);
-			} else {
-				if (hw_ep->max_packet_sz_tx)
-					nuke(&hw_ep->ep_in, -ESHUTDOWN);
-				if (hw_ep->max_packet_sz_rx)
-					nuke(&hw_ep->ep_out, -ESHUTDOWN);
-			}
+			if (hw_ep->max_packet_sz_rx)
+				nuke(&hw_ep->ep_out, -ESHUTDOWN);
 		}
 	}
+
+	if (!is_host_active(musb)) {
+		if (musb->power) {
+			musb->g.speed = USB_SPEED_UNKNOWN;
+			musb_stop(musb);
+			stopped_hw = true;
+		} else {
+			musb->softconnect = 0;
+			musb->is_active = 0;
+		}
+	}
+	return stopped_hw;
 }
 #endif
 
-/*
- * Unregister the gadget driver. Used by gadget drivers when
- * unregistering themselves from the controller.
- *
- * @param driver the gadget driver to unregister
- */
 static int musb_gadget_stop(struct usb_gadget *g)
 {
 	struct musb *musb = gadget_to_musb(g);
 	unsigned long flags;
-	enum usb_otg_state state = OTG_STATE_UNDEFINED;
-	unsigned int is_active = 0;
+	bool stopped_hw = false;
 
 	DBG(0, "%s\n", __func__);
 
 	if (musb->xceiv->last_event == USB_EVENT_NONE)
 		pm_runtime_get_sync(musb->controller);
 
-	/*
-	 * REVISIT always use otg_set_peripheral() here too;
-	 * this needs to shut down the OTG engine.
-	 */
-
 	spin_lock_irqsave(&musb->lock, flags);
 
-	musb_hnp_stop(musb);
-
-	(void)musb_gadget_vbus_draw(&musb->g, 0);
-
-	if (is_host_active(musb)) {
-		is_active = musb->is_active;
-		state = musb->xceiv->otg->state;
+	if (!is_host_active(musb)) {
+		if (musb->power)
+			musb_hnp_stop(musb);
+		(void)musb_gadget_vbus_draw(&musb->g, 0);
 	}
 
-	musb->xceiv->otg->state = OTG_STATE_UNDEFINED;
 #if IS_ENABLED(CONFIG_USB_G_ANDROID)
-	stop_activity(musb);
+	stopped_hw = stop_activity(musb);
 #endif
 	otg_set_peripheral(musb->xceiv->otg, NULL);
-
-	musb->is_active = 0;
 	musb->gadget_driver = NULL;
-	musb->is_ready = false;
-	musb_platform_try_idle(musb, 0);
 
-	if (is_host_active(musb)) {
-		musb->is_active = is_active;
-		musb->xceiv->otg->state = state;
+	if (!is_host_active(musb)) {
+		musb->xceiv->otg->state = OTG_STATE_UNDEFINED;
+		musb->is_active = 0;
+		musb->is_ready = false;
+		musb_platform_try_idle(musb, 0);
 	}
 
 	spin_unlock_irqrestore(&musb->lock, flags);
 
-	/*
-	 * FIXME we need to be able to register another
-	 * gadget driver here and have everything work;
-	 * that currently misbehaves.
-	 */
+	if (stopped_hw) {
+		synchronize_irq(musb->nIrq);
+		musb_platform_unprepare_clk(musb);
+	}
 
 	pm_runtime_put(musb->controller);
 

@@ -59,18 +59,13 @@ static int i2c_read(u8 a_u2Addr, u8 *a_puBuff)
 	return 0;
 }
 
-static u8 read_data(u8 addr)
-{
-	u8 get_byte = 0;
-
-	i2c_read(addr, &get_byte);
-
-	return get_byte;
-}
-
 static int s4DW9800WAF_ReadReg(unsigned short *a_pu2Result)
 {
-	*a_pu2Result = (read_data(0x03) << 8) + (read_data(0x04) & 0xff);
+	u8 msb = 0, lsb = 0;
+
+	if (i2c_read(0x03, &msb) < 0 || i2c_read(0x04, &lsb) < 0)
+		return -EIO;
+	*a_pu2Result = ((msb & 0x03) << 8) | lsb;
 
 	return 0;
 }
@@ -81,10 +76,6 @@ static int s4AF_WriteReg(u16 a_u2Data)
 
 	char puSendCmd[3] = { 0x03, (char)(a_u2Data >> 8),
 		(char)(a_u2Data & 0xFF) };
-
-	g_pstAF_I2Cclient->addr = AF_I2C_SLAVE_ADDR;
-
-	g_pstAF_I2Cclient->addr = g_pstAF_I2Cclient->addr >> 1;
 
 	i4RetValue = i2c_master_send(g_pstAF_I2Cclient, puSendCmd, 3);
 
@@ -123,26 +114,21 @@ static inline int getAFInfo(__user struct stAF_MotorInfo *pstMotorInfo)
 static int initdrv(void)
 {
 	int i4RetValue = 0;
-	char puSendCmdArray[7][2] = {
-	{0x02, 0x01}, {0x02, 0x00}, {0xFE, 0xFE},
+	u8 puSendCmdArray[8][2] = {
+	{0x02, 0x01}, {0xFE, 0xFE}, {0x02, 0x00}, {0xFE, 0xFE},
 	{0x02, 0x02}, {0x06, 0x40}, {0x07, 0x60}, {0xFE, 0xFE},
 	};
 	unsigned char cmd_number;
 
-	LOG_INF("InitDrv[1] %p, %p\n", &(puSendCmdArray[1][0]),
-		puSendCmdArray[1]);
-	LOG_INF("InitDrv[2] %p, %p\n", &(puSendCmdArray[2][0]),
-		puSendCmdArray[2]);
-
-	for (cmd_number = 0; cmd_number < 7; cmd_number++) {
+	for (cmd_number = 0; cmd_number < 8; cmd_number++) {
 		if (puSendCmdArray[cmd_number][0] != 0xFE) {
 			i4RetValue = i2c_master_send(g_pstAF_I2Cclient,
-					puSendCmdArray[cmd_number], 2);
+					(char *)puSendCmdArray[cmd_number], 2);
 
 			if (i4RetValue < 0)
 				return -1;
 		} else {
-			udelay(100);
+			usleep_range(100, 150);
 		}
 	}
 
@@ -263,10 +249,24 @@ long DW9800WAF_Ioctl(struct file *a_pstFile, unsigned int a_u4Command,
 /* Q1 : Try release multiple times. */
 int DW9800WAF_Release(struct inode *a_pstInode, struct file *a_pstFile)
 {
+	char pd_cmd[2] = { 0x02, 0x01 };
+
 	LOG_INF("Start\n");
 
-	if (*g_pAF_Opened == 2)
-		LOG_INF("Wait\n");
+	if (*g_pAF_Opened == 2) {
+		unsigned long pos = g_u4CurrPosition;
+
+		while (pos > 0) {
+			pos = pos > 128 ? pos - 128 : 0;
+			if (s4AF_WriteReg((u16)pos) < 0)
+				break;
+			msleep(5);
+		}
+		i2c_master_send(g_pstAF_I2Cclient, pd_cmd, 2);
+		spin_lock(g_pAF_SpinLock);
+		g_u4CurrPosition = 0;
+		spin_unlock(g_pAF_SpinLock);
+	}
 
 	if (*g_pAF_Opened) {
 		LOG_INF("Free\n");

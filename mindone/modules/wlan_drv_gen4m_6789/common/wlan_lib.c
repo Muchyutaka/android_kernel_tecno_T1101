@@ -1574,12 +1574,25 @@ void wlanIST(IN struct ADAPTER *prAdapter, bool fgEnInt)
 	ACQUIRE_POWER_CONTROL_FROM_PM(prAdapter);
 
 	if (prAdapter->fgIsFwOwn == FALSE) {
+#if CFG_SUPPORT_WAKEUP_REASON_DEBUG
+		uint64_t u8RxMpduBefore = RX_GET_CNT(&prAdapter->rRxCtrl,
+						     RX_MPDU_TOTAL_COUNT);
+#endif
 		u4Status = nicProcessIST(prAdapter);
 		if (u4Status != WLAN_STATUS_SUCCESS) {
 			DBGLOG_LIMITED(REQ, INFO,
 				       "Fail: nicProcessIST! status [%x]\n",
 				       u4Status);
 		}
+#if CFG_SUPPORT_WAKEUP_REASON_DEBUG
+		if (RX_GET_CNT(&prAdapter->rRxCtrl, RX_MPDU_TOTAL_COUNT) ==
+		    u8RxMpduBefore &&
+		    QUEUE_IS_EMPTY(&prAdapter->rRxCtrl.rReceivedRfbList) &&
+		    kalIsWakeupByWlan(prAdapter))
+			DBGLOG(RX, STATE,
+			       "HIF IRQ wakeup host without RX RFB (status=0x%x)\n",
+			       u4Status);
+#endif
 #if defined(CONFIG_ANDROID) && (CFG_ENABLE_WAKE_LOCK)
 		if (KAL_WAKE_LOCK_ACTIVE(prAdapter,
 					 prAdapter->prGlueInfo->rIntrWakeLock))
