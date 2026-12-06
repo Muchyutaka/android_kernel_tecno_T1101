@@ -68,6 +68,10 @@ static void reset_fixture(struct fixture *f)
 	usb_type_resume_calls = 0;
 	usb_type_complete_calls = 0;
 	rpm_set_suspended_calls = 0;
+	clk_prepare_calls = 0;
+	clk_unprepare_calls = 0;
+	clk_enable_calls = 0;
+	clk_disable_calls = 0;
 
 	f->phy.otg = &f->otg;
 	f->otg.state = OTG_STATE_A_SUSPEND;
@@ -296,6 +300,29 @@ int main(int argc, char **argv)
 		assert(bus_unreg_calls == 1 && !f.musb.usb_bus_nb_registered);
 		assert(f.rhdev.dev.pm_domain == NULL && f.rhdev.dev.lock_depth == 0);
 		assert(f.child.dev.pm_domain == NULL && f.child.dev.lock_depth == 0);
+	} else if (!strcmp(argv[1], "asymmetric-role-flip-noirq")) {
+		reset_fixture(&f);
+		f.musb.host_suspend = true;
+		f.musb.host_active = true;
+		assert(musb_suspend_noirq(&f.musb_dev) == 0);
+		assert(f.musb.pm_host_suspended);
+		assert(clk_unprepare_calls == 1 && clk_disable_calls == 1);
+		f.musb.host_active = false;
+		assert(musb_resume_noirq(&f.musb_dev) == 0);
+		assert(!f.musb.pm_host_suspended);
+		assert(clk_prepare_calls == 1 && clk_enable_calls == 1);
+		assert(clk_prepare_calls == clk_unprepare_calls);
+
+		reset_fixture(&f);
+		f.musb.host_suspend = true;
+		f.musb.host_active = false;
+		assert(musb_suspend_noirq(&f.musb_dev) == 0);
+		assert(!f.musb.pm_host_suspended);
+		assert(clk_prepare_calls == 1 && clk_unprepare_calls == 1);
+		f.musb.host_active = true;
+		assert(musb_resume_noirq(&f.musb_dev) == 0);
+		assert(clk_prepare_calls == clk_unprepare_calls);
+		assert(clk_enable_calls == clk_disable_calls);
 	} else {
 		fprintf(stderr, "unknown case: %s\n", argv[1]);
 		return 2;

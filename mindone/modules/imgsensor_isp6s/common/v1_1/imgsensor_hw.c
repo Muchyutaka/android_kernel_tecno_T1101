@@ -497,11 +497,14 @@ retry_warm:
 	if (pwr_status == IMGSENSOR_HW_POWER_STATUS_ON && phw->warm_pending) {
 		WRITE_ONCE(phw->warm_pending, false);
 		cancel_delayed_work(&phw->warm_off_work);
-		if (!strcmp(phw->warm_sensor_name, name)) {
+		if (!strcmp(phw->warm_sensor_name, name) &&
+		    sensor_idx != phw->power_owner) {
+			enum IMGSENSOR_SENSOR_IDX prev = phw->power_owner;
+
 			WRITE_ONCE(phw->power_owner, sensor_idx);
 			phw->last_reopen_warm = true;
 			pr_info("%s: warm handoff sensor %d -> %d (%s)\n",
-				__func__, phw->rail_owner_idx, sensor_idx, name);
+				__func__, prev, sensor_idx, name);
 			ret = IMGSENSOR_RETURN_SUCCESS;
 			goto unlock;
 		}

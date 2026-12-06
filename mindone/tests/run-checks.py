@@ -60,6 +60,7 @@ CHECKS = {
     'gpufreq-mtcmos': ('gpufreq-mtcmos-check.py', [TREE]),
     'i2c-slow-target': ('i2c-slow-target-check.py', [TREE]),
     'iavg-dwa': ('iavg-dwa-check.py', [TREE]),
+    'imgsensor-warm-handoff': ('imgsensor-warm-handoff-check.py', [TREE]),
     'imx766-ae-timing': ('imx766-ae-timing-check.py', [TREE]),
     'imx766-pd-vc': ('imx766-pd-vc-check.py', [TREE]),
     'isink-rac': ('isink-rac-check.py', [TREE]),

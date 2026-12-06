@@ -27,6 +27,7 @@ MUTANTS = (
     ('altmode-as-audio', '\tif (state->alt)\n\t\treturn 0;\n', ''),
     ('error-clears-role', '\t\tdev_warn(extcon->dev, "charger type unreadable (%d), role kept\\n",\n\t\t\t ret);\n\t\treturn;\n',
      '\t\tmtk_usb_extcon_set_role(extcon, USB_ROLE_NONE);\n\t\treturn;\n'),
+    ('host-error-keeps-stale-host', '\t\tif (extcon->role == USB_ROLE_HOST && port_role == USB_ROLE_NONE) {\n\t\t\t*role = USB_ROLE_NONE;\n\t\t\treturn 0;\n\t\t}\n', ''),
     ('no-bypass-follows-charger', '\tif (!extcon->bypss_typec_sink) {\n\t\t*role = port_role;\n\t\treturn 0;\n\t}\n', ''),
     ('no-audio-off-on-unbind', '\tret = devm_add_action_or_reset(dev, mtk_usb_extcon_audio_off, NULL);\n', '\tret = 0;\n'),
 )

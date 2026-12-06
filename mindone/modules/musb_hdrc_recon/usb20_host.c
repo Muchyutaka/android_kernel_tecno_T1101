@@ -484,6 +484,9 @@ static void do_host_work(struct work_struct *data)
 			usb_hcd_resume_root_hub(musb_to_hcd(mtk_musb));
 			musb_root_disconnect(mtk_musb);
 		}
+		mtk_musb->port1_status &= ~(USB_PORT_STAT_SUSPEND |
+					    MUSB_PORT_STAT_RESUME |
+					    USB_PORT_STAT_RESET);
 		spin_unlock_irqrestore(&mtk_musb->lock, flags);
 
 		DBG(1, "devctl is %x\n",

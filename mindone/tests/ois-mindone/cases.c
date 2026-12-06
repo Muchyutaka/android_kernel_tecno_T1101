@@ -201,11 +201,18 @@ static void case_slow_boot(void)
 	sim.nack_reads_left = 10;
 	assert(ois_power_event(&ois->nb, IMGSENSOR_POWER_ON, &ev) == NOTIFY_OK);
 	assert(ois->boot_work.scheduled == 1 && ois->boot_work.delay == 550);
+	assert(mode_store(&client.dev, NULL, "ois\n", 4) == 4);
+	assert(ois->boot_work.scheduled == 1 && ois->boot_work.delay == 550);
 	stub_now_ms += 550;
+	ois->boot_work.scheduled = 0;
 	ois_boot_work(&ois->boot_work.work);
 	assert(ois->ready);
 	assert(ois->chip_id == 0x5a30);
 	assert(ois->boot_ms == 550 + 10 * 30);
+
+	ois->ready = false;
+	assert(mode_store(&client.dev, NULL, "center\n", 7) == 7);
+	assert(ois->boot_work.scheduled == 1 && ois->boot_work.delay == 0);
 	stub_free_all();
 }
 

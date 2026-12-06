@@ -1158,6 +1158,17 @@ b_host:
 #if IS_ENABLED(CONFIG_MTK_MUSB_QMU_SUPPORT)
 			musb_disable_q_all(musb);
 #endif
+			if (!is_host_active(musb) &&
+			    musb->xceiv->otg->state != OTG_STATE_B_PERIPHERAL &&
+			    musb->xceiv->otg->state != OTG_STATE_B_IDLE &&
+			    musb->xceiv->otg->state != OTG_STATE_B_WAIT_ACON &&
+			    musb->xceiv->otg->state != OTG_STATE_A_PERIPHERAL) {
+				DBG(0, "Recover BUS RESET from %s to b_idle\n",
+				    otg_state_string(musb->xceiv->otg->state));
+				musb->ignore_disconnect = 0;
+				timer_delete(&musb->otg_timer);
+				musb->xceiv->otg->state = OTG_STATE_B_IDLE;
+			}
 			switch (musb->xceiv->otg->state) {
 			case OTG_STATE_A_SUSPEND:
 				/* We need to ignore disconnect on suspend
@@ -2388,7 +2399,7 @@ static void musb_isoc_qos_work_fn(struct work_struct *work)
 	if (!cpu_latency_qos_request_active(&musb->isoc_qos_req))
 		return;
 	cpu_latency_qos_update_request(&musb->isoc_qos_req,
-				       active ? 400 : PM_QOS_DEFAULT_VALUE);
+				       active ? 150 : PM_QOS_DEFAULT_VALUE);
 }
 
 void musb_isoc_qos_sync(struct musb *musb)
@@ -3226,8 +3237,10 @@ static int musb_suspend_noirq(struct device *dev)
 
 	musb->defer_usb_resume = false;
 	musb->usb_resume_deferred = false;
+	musb->pm_host_suspended = false;
 
 	if (is_host_active(musb)) {
+		musb->pm_host_suspended = true;
 		if (musb->host_suspend) {
 			DBG(0, "host suspend\n");
 			musb_platform_enable_wakeup(musb);
@@ -3272,7 +3285,8 @@ static int musb_resume_noirq(struct device *dev)
 {
 	struct musb *musb = dev_to_musb(dev);
 
-	if (is_host_active(musb)) {
+	if (musb->pm_host_suspended) {
+		musb->pm_host_suspended = false;
 		if (musb->host_suspend) {
 			bool usb_spm_wake;
 			unsigned int wake_irq;
@@ -4206,6 +4220,8 @@ void do_idle_work(struct work_struct *data)
 
 	spin_lock_irqsave(&musb->lock, flags);
 	old_state = musb->xceiv->otg->state;
+	if (!musb->power)
+		goto exit;
 	if (musb->is_active) {
 		DBG(0,
 			"%s active, igonre do_idle\n",
@@ -4548,6 +4564,10 @@ void do_connection_work(struct work_struct *data)
 			DBG(0, "already lock\n");
 		}
 
+		if (mtk_musb->xceiv && mtk_musb->xceiv->otg)
+			mtk_musb->xceiv->otg->state = OTG_STATE_B_IDLE;
+		mtk_musb->ignore_disconnect = 0;
+		timer_delete(&mtk_musb->otg_timer);
 		/* note this already put SOFTCON */
 		musb_start(mtk_musb);
 		usb_clk_state = OFF_TO_ON;

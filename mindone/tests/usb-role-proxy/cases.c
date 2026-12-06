@@ -193,6 +193,8 @@ static void case_psy_error(void)
 	assert(musb() == USB_ROLE_DEVICE);
 	tcpm_role(USB_ROLE_HOST);
 	assert(musb() == USB_ROLE_HOST);
+	tcpm_role(USB_ROLE_NONE);
+	assert(musb() == USB_ROLE_NONE);
 }
 
 static void case_no_bypass(void)

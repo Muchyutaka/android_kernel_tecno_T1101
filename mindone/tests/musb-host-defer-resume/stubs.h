@@ -160,6 +160,7 @@ struct musb {
 	bool usb_bus_nb_registered;
 	bool defer_usb_resume;
 	bool usb_resume_deferred;
+	bool pm_host_suspended;
 	unsigned long defer_resume_count;
 	unsigned long full_resume_count;
 	struct usb_hcd *hcd;
@@ -181,6 +182,10 @@ static int usb_type_suspend_calls;
 static int usb_type_resume_calls;
 static int usb_type_complete_calls;
 static int rpm_set_suspended_calls;
+static int clk_prepare_calls;
+static int clk_unprepare_calls;
+static int clk_enable_calls;
+static int clk_disable_calls;
 
 #define DBG(level, fmt, ...) do { (void)(level); } while (0)
 #define spin_lock_irqsave(l, f) do { (void)(l); (f) = 0; } while (0)
@@ -219,10 +224,10 @@ static void iounmap(void __iomem *addr) { (void)addr; }
 static void usb_hal_dpidle_request(int mode) { (void)mode; }
 static void musb_platform_enable_wakeup(struct musb *m) { (void)m; }
 static void musb_platform_disable_wakeup(struct musb *m) { (void)m; }
-static void musb_platform_prepare_clk(struct musb *m) { (void)m; }
-static void musb_platform_unprepare_clk(struct musb *m) { (void)m; }
-static void musb_platform_enable_clk(struct musb *m) { (void)m; }
-static void musb_platform_disable_clk(struct musb *m) { (void)m; }
+static void musb_platform_prepare_clk(struct musb *m) { (void)m; clk_prepare_calls++; }
+static void musb_platform_unprepare_clk(struct musb *m) { (void)m; clk_unprepare_calls++; }
+static void musb_platform_enable_clk(struct musb *m) { (void)m; clk_enable_calls++; }
+static void musb_platform_disable_clk(struct musb *m) { (void)m; clk_disable_calls++; }
 static void musb_save_context(struct musb *m) { (void)m; }
 static void musb_restore_context(struct musb *m) { (void)m; }
 static void usb_phy_context_save(void) {}

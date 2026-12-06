@@ -20,8 +20,14 @@ module_param(h_pre_disable, int, 0644);
 
 static void musb_host_check_disconnect(struct musb *musb)
 {
-	u8 opstate = musb_readb(musb->mregs, MUSB_OPSTATE);
-	bool is_con = musb->port1_status & USB_PORT_STAT_CONNECTION;
+	u8 opstate;
+	bool is_con;
+
+	if (!is_host_active(musb) || !musb->power)
+		return;
+
+	opstate = musb_readb(musb->mregs, MUSB_OPSTATE);
+	is_con = musb->port1_status & USB_PORT_STAT_CONNECTION;
 
 	if (opstate == MUSB_OPSTATE_HOST_WAIT_DEV && is_con) {
 		DBG(0, "disconnect when suspend");
@@ -264,6 +270,7 @@ int musb_hub_control(struct usb_hcd *hcd,
 
 	if (unlikely(!HCD_HW_ACCESSIBLE(hcd))) {
 		spin_unlock_irqrestore(&musb->lock, flags);
+		musb_platform_unprepare_clk(musb);
 		return -ESHUTDOWN;
 	}
 
@@ -336,43 +343,40 @@ int musb_hub_control(struct usb_hcd *hcd,
 		if (wIndex != 1)
 			goto error;
 
-		/* finish RESET signaling? */
-		if ((musb->port1_status & USB_PORT_STAT_RESET)
-		    && time_after_eq(jiffies, musb->rh_timer))
-			musb_port_reset(musb, false);
+		if (is_host_active(musb) && musb->power) {
+			if ((musb->port1_status & USB_PORT_STAT_RESET)
+			    && time_after_eq(jiffies, musb->rh_timer))
+				musb_port_reset(musb, false);
 
-		/* finish RESUME signaling? */
-		if ((musb->port1_status & MUSB_PORT_STAT_RESUME)
-		    && time_after_eq(jiffies, musb->rh_timer)) {
-			u8 power;
+			if ((musb->port1_status & MUSB_PORT_STAT_RESUME)
+			    && time_after_eq(jiffies, musb->rh_timer)) {
+				u8 power;
 
-			power = musb_readb(musb->mregs, MUSB_POWER);
-			power &= ~MUSB_POWER_RESUME;
-			DBG(4, "root port resume stopped, power %02x\n"
-						, power);
-			musb_writeb(musb->mregs, MUSB_POWER, power);
+				power = musb_readb(musb->mregs, MUSB_POWER);
+				power &= ~MUSB_POWER_RESUME;
+				DBG(4, "root port resume stopped, power %02x\n"
+							, power);
+				musb_writeb(musb->mregs, MUSB_POWER, power);
 
-			/* ISSUE:  DaVinci (RTL 1.300) disconnects after
-			 * resume of high speed peripherals (but not full
-			 * speed ones).
-			 */
-
-			musb->is_active = 1;
-			musb->port1_status &= ~(USB_PORT_STAT_SUSPEND
+				musb->is_active = 1;
+				musb->port1_status &= ~(USB_PORT_STAT_SUSPEND
+					| MUSB_PORT_STAT_RESUME);
+				musb->port1_status |= USB_PORT_STAT_C_SUSPEND << 16;
+				usb_hcd_poll_rh_status(musb_to_hcd(musb));
+				musb->xceiv->otg->state = OTG_STATE_A_HOST;
+			}
+			musb_host_check_disconnect(musb);
+		} else {
+			musb->port1_status &= ~(USB_PORT_STAT_RESET
 				| MUSB_PORT_STAT_RESUME);
-			musb->port1_status |= USB_PORT_STAT_C_SUSPEND << 16;
-			usb_hcd_poll_rh_status(musb_to_hcd(musb));
-			/* NOTE: it might really be A_WAIT_BCON ... */
-			musb->xceiv->otg->state = OTG_STATE_A_HOST;
 		}
-		musb_host_check_disconnect(musb);
 		put_unaligned(cpu_to_le32(musb->port1_status
 					  & ~MUSB_PORT_STAT_RESUME),
 					  (__le32 *) buf);
 
-		/* port change status is more interesting */
 		pr_debug("port status %08x,devctl=0x%x\n", musb->port1_status,
-		    musb_readb(musb->mregs, MUSB_DEVCTL));
+		    (is_host_active(musb) && musb->power)
+			? musb_readb(musb->mregs, MUSB_DEVCTL) : 0);
 		break;
 	case SetPortFeature:
 		if ((wIndex & 0xff) != 1)

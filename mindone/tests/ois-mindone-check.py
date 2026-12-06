@@ -38,6 +38,9 @@ MUTANTS = (
     ('short-boot-delay',
      'static unsigned int boot_delay_ms = 550;',
      'static unsigned int boot_delay_ms = 350;'),
+    ('mode-store-short-circuits-boot',
+     'queue_delayed_work(system_wq, &ois->boot_work, 0);',
+     'mod_delayed_work(system_wq, &ois->boot_work, 0);'),
 )
 FLAGS = ['cc', '-std=gnu11', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
          '-Wno-unused-variable', '-Wno-sign-compare', '-Wno-missing-field-initializers',

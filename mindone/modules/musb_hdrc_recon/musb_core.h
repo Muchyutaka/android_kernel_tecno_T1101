@@ -507,6 +507,7 @@ struct musb {
 	bool usb_bus_nb_registered;
 	bool defer_usb_resume;
 	bool usb_resume_deferred;
+	bool pm_host_suspended;
 	unsigned long defer_resume_count;
 	unsigned long full_resume_count;
 	struct pm_qos_request isoc_qos_req;

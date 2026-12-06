@@ -284,6 +284,17 @@ static bool mod_delayed_work(struct workqueue_struct *wq,
 	return true;
 }
 
+static bool queue_delayed_work(struct workqueue_struct *wq,
+			       struct delayed_work *dwork, unsigned long delay)
+{
+	(void)wq;
+	if (dwork->scheduled)
+		return false;
+	dwork->scheduled = 1;
+	dwork->delay = delay;
+	return true;
+}
+
 static bool cancel_delayed_work_sync(struct delayed_work *dwork)
 {
 	bool was = dwork->scheduled != 0;

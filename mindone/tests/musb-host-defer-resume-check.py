@@ -18,6 +18,7 @@ CASES = (
     'fail-open-hw-and-usb-state',
     'fail-open-module-param-off',
     'bus-notify-scope',
+    'asymmetric-role-flip-noirq',
 )
 FLAGS = ['cc', '-std=gnu11', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
          '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-Wno-sign-compare', '-Wno-missing-field-initializers',
@@ -88,6 +89,7 @@ def main():
             ('drop-udev-usage-guard', 'if (atomic_read(&udev->dev.power.usage_count) > max_udev_usage)', 'if (0)'),
             ('drop-param-guard', 'else if (host_defer_resume &&\n\t\t\t\t   musb_can_defer_host_resume(musb, wake_irq)) {', 'else if (musb_can_defer_host_resume(musb, wake_irq)) {'),
             ('drop-bus-scope-guard', 'if (udev->bus != &musb_to_hcd(musb)->self)', 'if (0)'),
+            ('drop-pm-host-suspended', 'if (musb->pm_host_suspended) {\n\t\tmusb->pm_host_suspended = false;', 'if (is_host_active(musb)) {'),
         )
         for name, before, after in mutants:
             assert core.count(before) == 1, name

@@ -371,7 +371,7 @@ static ssize_t mode_store(struct device *dev, struct device_attribute *attr,
 			if (ret && !atomic_read(&ois->powered))
 				ret = 0;
 		} else {
-			mod_delayed_work(system_wq, &ois->boot_work, 0);
+			queue_delayed_work(system_wq, &ois->boot_work, 0);
 		}
 	}
 	mutex_unlock(&ois->lock);
