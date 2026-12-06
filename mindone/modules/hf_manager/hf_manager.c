@@ -78,6 +78,33 @@ static const struct coordinate coordinates[] = {
 
 static DECLARE_BITMAP(sensor_list_bitmap, SENSOR_TYPE_SENSOR_MAX);
 static struct hf_core hfcore;
+static struct hf_device *aw_g_device = NULL;
+
+#ifdef AW_USB_PLUG_CAIL
+struct aw_sar_ps {
+	bool ps_is_present;
+	struct work_struct ps_notify_work;
+	struct notifier_block ps_notif;
+};
+
+static struct aw_sar_ps *aw_sar_ps_ctx = NULL;
+#endif
+
+static void hf_manager_clear_aw_device(struct hf_device *device)
+{
+	bool cleared = false;
+
+	mutex_lock(&hfcore.manager_lock);
+	if (READ_ONCE(aw_g_device) == device) {
+		WRITE_ONCE(aw_g_device, NULL);
+		cleared = true;
+	}
+	mutex_unlock(&hfcore.manager_lock);
+#ifdef AW_USB_PLUG_CAIL
+	if (cleared && aw_sar_ps_ctx)
+		cancel_work_sync(&aw_sar_ps_ctx->ps_notify_work);
+#endif
+}
 
 #define print_s64(l) (((l) == S64_MAX) ? -1 : (l))
 static int hf_manager_find_client(struct hf_core *core,
@@ -320,6 +347,7 @@ void hf_device_unregister(struct hf_device *device)
 {
 	struct hf_core *core = &hfcore;
 
+	hf_manager_clear_aw_device(device);
 	mutex_lock(&core->device_lock);
 	list_del(&device->list);
 	mutex_unlock(&core->device_lock);
@@ -477,7 +505,17 @@ void hf_manager_destroy(struct hf_manager *manager)
 	}
 	mutex_lock(&manager->core->manager_lock);
 	list_del(&manager->list);
+	if (READ_ONCE(aw_g_device) == device) {
+		WRITE_ONCE(aw_g_device, NULL);
+		i = 1;
+	} else {
+		i = 0;
+	}
 	mutex_unlock(&manager->core->manager_lock);
+#ifdef AW_USB_PLUG_CAIL
+	if (i && aw_sar_ps_ctx)
+		cancel_work_sync(&aw_sar_ps_ctx->ps_notify_work);
+#endif
 	if (device->device_poll == HF_DEVICE_IO_POLLING)
 		hrtimer_cancel(&manager->io_poll_timer);
 	if (device->device_bus == HF_DEVICE_IO_ASYNC)
@@ -1148,9 +1186,6 @@ uint32_t *awinic_get_global_val(void)
 }
 EXPORT_SYMBOL(awinic_get_global_val);
 
-static struct hf_device *aw_g_device = NULL;
-/*awinic bob add end*/
-
 static int hf_manager_drive_device(struct hf_client *client,
 		struct hf_manager_cmd *cmd)
 {
@@ -1187,11 +1222,8 @@ static int hf_manager_drive_device(struct hf_client *client,
 	switch (cmd->action) {
 	case HF_MANAGER_SENSOR_ENABLE:
 	case HF_MANAGER_SENSOR_DISABLE:
-		//awinic bob add
-		if (sensor_type == SENSOR_TYPE_SAR) {
-			aw_g_device = device;
-		}
-		//awinic bob end
+		if (sensor_type == SENSOR_TYPE_SAR)
+			WRITE_ONCE(aw_g_device, device);
 		hf_manager_save_update_enable(client, cmd, &old);
 		err = hf_manager_device_enable(device, sensor_type);
 		if (err < 0)
@@ -1921,31 +1953,27 @@ static const struct proc_ops hf_manager_proc_fops = {
 /* awinic bob add start */
 #ifdef AW_USB_PLUG_CAIL
 
-struct aw_sar_ps {
-	bool ps_is_present;
-	struct work_struct ps_notify_work;
-	struct notifier_block ps_notif;
-};
-
 static void aw_sar_ps_notify_callback_work(struct work_struct *work)
 {
-	pr_info("sar Usb insert,going to force calibrate\n");
-	//mtk_nanohub_calibration_to_hub(ID_SAR);
+	struct hf_device *dev;
 
-	if (aw_g_device != NULL) {
-		hf_manager_device_calibration(aw_g_device, SENSOR_TYPE_SAR);
-	} else {
-		pr_info("sar aw_g_device is NUll error!\n");
+	mutex_lock(&hfcore.manager_lock);
+	dev = READ_ONCE(aw_g_device);
+	if (dev) {
+		pr_debug("sar Usb insert,going to force calibrate\n");
+		hf_manager_device_calibration(dev, SENSOR_TYPE_SAR);
 	}
+	mutex_unlock(&hfcore.manager_lock);
 }
-//prize add by dengzhiyuan 20230801 start
 void mtk_nanohub_calibration_to_hub(void)
 {
-	if (aw_g_device != NULL) {
-		hf_manager_device_calibration(aw_g_device, SENSOR_TYPE_SAR);
-	} else {
-		pr_info("sar aw_g_device is NUll error!\n");
-	}	
+	struct hf_device *dev;
+
+	mutex_lock(&hfcore.manager_lock);
+	dev = READ_ONCE(aw_g_device);
+	if (dev)
+		hf_manager_device_calibration(dev, SENSOR_TYPE_SAR);
+	mutex_unlock(&hfcore.manager_lock);
 }
 //EXPORT_SYMBOL(mtk_nanohub_calibration_to_hub);
 
@@ -2055,7 +2083,7 @@ static int aw_sar_ps_get_state(struct power_supply *psy, bool *present)
 	if (strcmp(psy->desc->name, AW_SAR_CHARGER_PSY_NAME) == 0) {
 
 		*present = (pval.intval) ? true : false;
-		pr_info("sar %s is %s\n", psy->desc->name,
+		pr_debug("sar %s is %s\n", psy->desc->name,
 				(*present) ? "present" : "not present");
 	}
 
@@ -2069,21 +2097,20 @@ static int aw_sar_ps_notify_callback(struct notifier_block *self,
 	struct power_supply *psy = p;
 	bool present;
 	int retval;
+
 	pr_debug("sar %s\n", __func__);
 	if ((event == PSY_EVENT_PROP_CHANGED)
 		&& psy && psy->desc->get_property && psy->desc->name){
-		//pr_info("sar1 %s\n", __func__);
 		retval = aw_sar_ps_get_state(psy, &present);
 		if (retval)
 			return NOTIFY_DONE;
-		if (event == PSY_EVENT_PROP_CHANGED) {
-			if (aw_sar_ps_to_cail->ps_is_present == present) {
-				pr_err("sar ps present state not change\n");
-				return 0;
-			}
+		if (aw_sar_ps_to_cail->ps_is_present == present) {
+			pr_debug("sar ps present state not change\n");
+			return 0;
 		}
 		aw_sar_ps_to_cail->ps_is_present = present;
-		schedule_work(&aw_sar_ps_to_cail->ps_notify_work);
+		if (READ_ONCE(aw_g_device))
+			schedule_work(&aw_sar_ps_to_cail->ps_notify_work);
 	}
 
 	return 0;
@@ -2094,7 +2121,7 @@ static int aw_sar_ps_notify_init(struct aw_sar_ps *aw_sar_ps_to_cail)
 	struct power_supply *psy = NULL;
 	int ret = 0;
 
-	pr_info("%s enter\n", __func__);
+	pr_debug("%s enter\n", __func__);
 	INIT_WORK(&aw_sar_ps_to_cail->ps_notify_work, aw_sar_ps_notify_callback_work);
 	aw_sar_ps_to_cail->ps_notif.notifier_call = aw_sar_ps_notify_callback;
 	ret = power_supply_reg_notifier(&aw_sar_ps_to_cail->ps_notif);
@@ -2140,7 +2167,7 @@ static int __init hf_manager_init(void)
 #endif
 	/* awinic bob add end */
 
-	pr_info("sar enter\n");
+	pr_debug("sar enter\n");
 
 	init_hf_core(&hfcore);
 
@@ -2176,7 +2203,8 @@ static int __init hf_manager_init(void)
 
 	/* awinic bob add start */
 #ifdef AW_USB_PLUG_CAIL
-	pr_err("sar usb_plug_cail\n");
+	pr_debug("sar usb_plug_cail\n");
+	aw_sar_ps_ctx = aw_sar_ps_to_cail;
 	ret = aw_sar_ps_notify_init(aw_sar_ps_to_cail);
 	if (ret < 0) {
 		pr_err("sar error creating power supply notify\n");
@@ -2210,6 +2238,7 @@ err_chredev:
 /* awinic bob add start */
 #ifdef AW_USB_PLUG_CAIL
 exit_aw_kfree:
+	aw_sar_ps_ctx = NULL;
 	kfree(aw_sar_ps_to_cail);
 	aw_sar_ps_to_cail = NULL;
 #endif
@@ -2221,6 +2250,14 @@ err_exit:
 
 static void __exit hf_manager_exit(void)
 {
+#ifdef AW_USB_PLUG_CAIL
+	if (aw_sar_ps_ctx) {
+		power_supply_unreg_notifier(&aw_sar_ps_ctx->ps_notif);
+		cancel_work_sync(&aw_sar_ps_ctx->ps_notify_work);
+		kfree(aw_sar_ps_ctx);
+		aw_sar_ps_ctx = NULL;
+	}
+#endif
 	kthread_stop(task);
 	device_destroy(hf_manager_class, MKDEV(major, 0));
 	class_destroy(hf_manager_class);

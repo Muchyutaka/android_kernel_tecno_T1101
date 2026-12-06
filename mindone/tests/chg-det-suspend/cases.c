@@ -235,6 +235,116 @@ static void case_eta_otg_suspend_resume(void)
 	sim.eta_otg_err = 0;
 }
 
+static void case_eta_otg_off_recheck(void)
+{
+	struct i2c_client client = {};
+	struct eta6965_device eta = {};
+	struct eta6965_platform binding = {};
+	struct power_supply psy = {};
+	struct regulator_dev rdev = {};
+	struct wakeup_source ws = {};
+
+	sim_reset();
+	eta6965_binding_lock.rank = 1;
+	mutex_init(&eta.lock);
+	eta.lock.rank = 2;
+	INIT_DELAYED_WORK(&eta.otg_off_work, eta6965_otg_off_work_fn);
+	eta.client = &client;
+	eta.dev = &client.dev;
+	eta.ws = &ws;
+	client.dev.drvdata = &eta;
+	binding.eta = &eta;
+	binding.psy = &psy;
+	binding.rdev = &rdev;
+	binding.active = true;
+	psy.drvdata = &binding;
+	eta6965_otg_binding = &binding;
+
+	assert(eta_regulator_enable(&rdev) == 0);
+	assert(!eta.otg_off_work.scheduled && eta.otg_off_checks == 0);
+
+	assert(eta_regulator_disable(&rdev) == 0);
+	assert(eta.otg_off_work.scheduled && eta.otg_off_work.delay == ETA6965_OTG_OFF_DELAY_MS);
+	assert(eta.otg_off_checks == ETA6965_OTG_OFF_CHECKS);
+	assert(sim.eta_ws_events == 1 && ws.last_ms == 1000);
+	assert(sim.psy_changed_calls == 0);
+
+	sim.eta_reg08 = 0x24;
+	eta.otg_off_work.scheduled = 0;
+	eta6965_otg_off_work_fn(&eta.otg_off_work.work);
+	assert(sim.psy_changed_calls == 1 && sim.eta_ws_events == 2 && ws.last_ms == 2000);
+	assert(eta.otg_off_work.scheduled && eta.otg_off_work.delay == ETA6965_OTG_OFF_SETTLE_MS);
+
+	sim.eta_reg08 = 0x64;
+	eta.otg_off_work.scheduled = 0;
+	eta6965_otg_off_work_fn(&eta.otg_off_work.work);
+	assert(sim.psy_changed_calls == 2 && !eta.otg_off_work.scheduled && eta.otg_off_checks == 0);
+
+	assert(eta_regulator_enable(&rdev) == 0);
+	assert(eta_regulator_disable(&rdev) == 0);
+	sim.eta_reg08 = 0x24;
+	eta.otg_off_work.scheduled = 0;
+	eta6965_otg_off_work_fn(&eta.otg_off_work.work);
+	assert(sim.psy_changed_calls == 3);
+	eta.otg_off_work.scheduled = 0;
+	eta6965_otg_off_work_fn(&eta.otg_off_work.work);
+	assert(sim.psy_changed_calls == 3 && !eta.otg_off_work.scheduled);
+
+	assert(eta_regulator_enable(&rdev) == 0);
+	assert(eta_regulator_disable(&rdev) == 0);
+	sim.eta_reg08 = 0x00;
+	eta.otg_off_work.scheduled = 0;
+	eta6965_otg_off_work_fn(&eta.otg_off_work.work);
+	assert(sim.psy_changed_calls == 3 && eta.otg_off_work.scheduled);
+	sim.eta_reg08 = 0x24;
+	eta.otg_off_work.scheduled = 0;
+	eta6965_otg_off_work_fn(&eta.otg_off_work.work);
+	assert(sim.psy_changed_calls == 4 && !eta.otg_off_work.scheduled);
+
+	assert(eta_regulator_enable(&rdev) == 0);
+	assert(eta_regulator_disable(&rdev) == 0);
+	sim.eta_reg08 = 0x00;
+	eta.otg_off_work.scheduled = 0;
+	eta6965_otg_off_work_fn(&eta.otg_off_work.work);
+	eta.otg_off_work.scheduled = 0;
+	eta6965_otg_off_work_fn(&eta.otg_off_work.work);
+	assert(sim.psy_changed_calls == 4 && !eta.otg_off_work.scheduled);
+
+	assert(eta_regulator_enable(&rdev) == 0);
+	assert(eta_regulator_disable(&rdev) == 0);
+	assert(eta.otg_off_work.scheduled);
+	assert(eta_regulator_enable(&rdev) == 0);
+	assert(!eta.otg_off_work.scheduled && eta.otg_off_checks == 0);
+	sim.eta_reg08 = 0x24;
+	eta6965_otg_off_work_fn(&eta.otg_off_work.work);
+	assert(sim.psy_changed_calls == 4);
+
+	assert(eta_regulator_disable(&rdev) == 0);
+	assert(eta.otg_off_work.scheduled);
+	sim.eta_reg08 = 0x00;
+	assert(eta6965_suspend(&client.dev) == 0);
+	assert(!eta.otg_off_work.scheduled && eta.notify_on_resume);
+	assert(eta6965_resume(&client.dev) == 0);
+	assert(sim.psy_changed_calls == 5);
+
+	assert(eta_regulator_enable(&rdev) == 0);
+	assert(eta6965_suspend(&client.dev) == 0);
+	assert(eta_regulator_disable(&rdev) == 0);
+	assert(eta6965_resume(&client.dev) == 0);
+	assert(sim.psy_changed_calls == 6);
+	assert(eta.otg_off_work.scheduled && eta.otg_off_checks == ETA6965_OTG_OFF_CHECKS);
+	sim.eta_reg08 = 0x24;
+	eta.otg_off_work.scheduled = 0;
+	eta6965_otg_off_work_fn(&eta.otg_off_work.work);
+	assert(sim.psy_changed_calls == 7);
+
+	eta.is_secondary = true;
+	eta.otg_off_work.scheduled = 0;
+	eta.otg_off_checks = 0;
+	assert(eta_regulator_disable(&rdev) == 0);
+	assert(!eta.otg_off_work.scheduled && eta.otg_off_checks == 0);
+}
+
 int main(int argc, char **argv)
 {
 	assert(argc == 2);
@@ -248,6 +358,8 @@ int main(int argc, char **argv)
 		case_eta_suspend_resume();
 	else if (!strcmp(argv[1], "eta-otg-suspend-resume"))
 		case_eta_otg_suspend_resume();
+	else if (!strcmp(argv[1], "eta-otg-off-recheck"))
+		case_eta_otg_off_recheck();
 	else
 		return 2;
 	printf("PASS %s\n", argv[1]);

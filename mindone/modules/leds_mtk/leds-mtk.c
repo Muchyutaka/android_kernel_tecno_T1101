@@ -241,19 +241,19 @@ static int get_desp_index(char *name)
 
 static int brightness_maptolevel(struct led_conf_info *led_conf, int brightness)
 {
-	return (((led_conf->max_hw_brightness) * brightness
+	int level = (((led_conf->max_hw_brightness) * brightness
 				+ ((led_conf->cdev.max_brightness) / 2))
 				/ (led_conf->cdev.max_brightness));
+
+	if (brightness > 0 && level == 0)
+		level = 1;
+	return level;
 }
 
 static int mtk_set_hw_brightness(struct mt_led_data *led_dat,
 				int brightness)
 {
-
 	pr_debug("set hw brightness: %d -> %d", led_dat->hw_brightness, brightness);
-
-	brightness = brightness * 87 / 100;//prize add by dengzhiyuan 20230801
-	
 
 	brightness = min(brightness, led_dat->conf.limit_hw_brightness);
 	if (brightness == led_dat->hw_brightness)
@@ -311,8 +311,8 @@ static int mtk_leds_brightness_resend(const char *name)
 	led_dat = container_of(leds_info->leds[index], struct mt_led_data, desp);
 	mutex_lock(&led_dat->led_access);
 	level = led_dat->hw_brightness;
-	if (level > 0)
-		mtk_set_hw_brightness(led_dat, level);
+	if (level > 0 && led_dat->mtk_hw_brightness_set)
+		led_dat->mtk_hw_brightness_set(led_dat, level);
 	mutex_unlock(&led_dat->led_access);
 	pr_debug("backlight resend: %s level=%d\n", name, level);
 	return level;

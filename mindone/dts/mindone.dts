@@ -467,19 +467,19 @@
 			trips {
 
 				hot {
-					temperature = <42000>;
+					temperature = <46000>;
 					hysteresis = <1000>;
 					type = "hot";
 				};
 
 				ap_ntc_switch_on: trip-point@1 {
-					temperature = <44000>;
+					temperature = <48000>;
 					hysteresis = <1000>;
 					type = "passive";
 				};
 
 				ap_ntc_passive: trip-point@2 {
-					temperature = <49000>;
+					temperature = <53000>;
 					hysteresis = <1000>;
 					type = "passive";
 				};

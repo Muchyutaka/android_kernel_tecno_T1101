@@ -628,25 +628,28 @@ int mtk_kick_CmdQ(struct musb *musb,
 		gpd_used_count = qmu_used_gpd_count(isRx, hw_ep->epnum);
 
 		if (!isRx) {
-			if (host_qmu_tx_max_active_isoc_gpd[hw_ep->epnum]
-				< gpd_used_count)
+			bool grew = false;
 
+			if (host_qmu_tx_max_active_isoc_gpd[hw_ep->epnum]
+				< gpd_used_count) {
 				host_qmu_tx_max_active_isoc_gpd[hw_ep->epnum]
 				= gpd_used_count;
+				grew = true;
+			}
 
 			if (host_qmu_tx_max_number_of_pkts[hw_ep->epnum]
-				< urb->number_of_packets)
-
+				< urb->number_of_packets) {
 				host_qmu_tx_max_number_of_pkts[hw_ep->epnum]
 				= urb->number_of_packets;
+				grew = true;
+			}
 
-				DBG_LIMIT(1,
+			if (grew)
+				DBG(1,
 					"TXQ[%d], max_isoc gpd:%d, max_pkts:%d, active_dev:%d\n",
 					hw_ep->epnum,
-					host_qmu_tx_max_active_isoc_gpd
-					[hw_ep->epnum],
-					host_qmu_tx_max_number_of_pkts
-					[hw_ep->epnum],
+					host_qmu_tx_max_active_isoc_gpd[hw_ep->epnum],
+					host_qmu_tx_max_number_of_pkts[hw_ep->epnum],
 					mtk_host_active_dev_cnt);
 
 #if IS_ENABLED(CONFIG_MTK_UAC_POWER_SAVING)
@@ -673,26 +676,29 @@ int mtk_kick_CmdQ(struct musb *musb,
 			}
 #endif
 		} else {
-			if (host_qmu_rx_max_active_isoc_gpd[hw_ep->epnum]
-				< gpd_used_count)
+			bool grew = false;
 
+			if (host_qmu_rx_max_active_isoc_gpd[hw_ep->epnum]
+				< gpd_used_count) {
 				host_qmu_rx_max_active_isoc_gpd[hw_ep->epnum]
 				= gpd_used_count;
+				grew = true;
+			}
 
 			if (host_qmu_rx_max_number_of_pkts[hw_ep->epnum]
-				< urb->number_of_packets)
-
+				< urb->number_of_packets) {
 				host_qmu_rx_max_number_of_pkts[hw_ep->epnum]
 				= urb->number_of_packets;
+				grew = true;
+			}
 
-			DBG_LIMIT(1,
-				"RXQ[%d], max_isoc gpd:%d, max_pkts:%d, active_dev:%d\n",
-				hw_ep->epnum,
-				host_qmu_rx_max_active_isoc_gpd
-				[hw_ep->epnum],
-				host_qmu_rx_max_number_of_pkts
-				[hw_ep->epnum],
-				mtk_host_active_dev_cnt);
+			if (grew)
+				DBG(1,
+					"RXQ[%d], max_isoc gpd:%d, max_pkts:%d, active_dev:%d\n",
+					hw_ep->epnum,
+					host_qmu_rx_max_active_isoc_gpd[hw_ep->epnum],
+					host_qmu_rx_max_number_of_pkts[hw_ep->epnum],
+					mtk_host_active_dev_cnt);
 		}
 	} else {
 		/* Must be the bulk transfer type */

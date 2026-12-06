@@ -34,6 +34,7 @@ struct transceiver_config {
 
 struct transceiver_state {
 	bool enable;
+	bool raw;
 	uint8_t flush;
 	struct sensor_comm_batch batch;
 	struct transceiver_config *config;
@@ -443,6 +444,7 @@ static void transceiver_read(struct transceiver_device *dev,
 			break;
 		}
 		for (i = 0; i < (ret / item_size); i++) {
+			memset(&evt, 0, sizeof(evt));
 			if (transceiver_translate(dev, &evt, &buffer[i]) < 0)
 				continue;
 			transceiver_report(dev, &evt);
@@ -516,6 +518,7 @@ static void transceiver_read_super(struct transceiver_device *dev,
 			break;
 		}
 		for (i = 0; i < (ret / item_size); i++) {
+			memset(&evt, 0, sizeof(evt));
 			if (transceiver_translate_super(dev,
 					&evt, &buffer[i]) < 0)
 				continue;
@@ -722,13 +725,23 @@ static int transceiver_rawdata(struct hf_device *hf_dev,
 		int sensor_type, int en)
 {
 	int ret = 0;
+	struct transceiver_device *dev = hf_dev->private_data;
+	struct transceiver_state *state = NULL;
 
+	if (sensor_type < 0 || sensor_type >= SENSOR_TYPE_SENSOR_MAX)
+		return -EINVAL;
+
+	state = &dev->state[sensor_type];
+	mutex_lock(&dev->enable_lock);
 	if (en)
 		ret = transceiver_comm_with(sensor_type,
 			SENS_COMM_CTRL_ENABLE_RAW_CMD, NULL, 0);
 	else
 		ret = transceiver_comm_with(sensor_type,
 			SENS_COMM_CTRL_DISABLE_RAW_CMD, NULL, 0);
+	if (ret >= 0)
+		state->raw = !!en;
+	mutex_unlock(&dev->enable_lock);
 	return ret;
 }
 
@@ -859,6 +872,13 @@ static void transceiver_restore_sensor(struct transceiver_device *dev)
 	for (index = 0; index < dev->support_size; index++) {
 		sensor_type = dev->support_list[index].sensor_type;
 		state = &dev->state[sensor_type];
+		if (state->raw) {
+			ret = transceiver_comm_with(sensor_type,
+				SENS_COMM_CTRL_ENABLE_RAW_CMD, NULL, 0);
+			if (ret < 0)
+				pr_err("restore raw %u fail %d\n",
+				       sensor_type, ret);
+		}
 		if (!state->enable)
 			continue;
 		ret = transceiver_comm_with(sensor_type,

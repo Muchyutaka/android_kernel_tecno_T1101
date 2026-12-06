@@ -63,6 +63,8 @@ def main():
 
     if '(power & MUSB_POWER_SUSPENDM) &&\n\t\t\t\t    (int_usb & MUSB_INTR_SUSPEND)' not in core:
         fail('musb_stage0_irq must gate spurious SUSPENDM on MUSB_INTR_SUSPEND')
+    if 'pm_suspend_ignore_children(musb->controller, true);' not in core:
+        fail('musb_init_controller must ignore children in parent runtime PM')
     if 'device_set_wakeup_enable(&rhdev->dev, 1);' not in host or 'musb_usb_pm_register(musb, rhdev);' not in host:
         fail('musb_h_start must enable root hub wakeup and register PM domain')
     if '(mtk_musb->port1_status & USB_PORT_STAT_CONNECTION)' not in usb20:

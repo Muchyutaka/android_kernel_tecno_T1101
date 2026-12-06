@@ -187,6 +187,23 @@ static void case_hard_reset(void)
 	shutdown();
 }
 
+static void case_pd_detach(void)
+{
+	static const int seq[] = { MTK_PD_CONNECT_PE_READY_SNK, MTK_PD_CONNECT_NONE };
+
+	boot();
+	tcpm(1, POWER_SUPPLY_USB_TYPE_C, 5000, 3000);
+	advance(200);
+	tcpm(1, POWER_SUPPLY_USB_TYPE_PD, 5000, 2000);
+	advance(10);
+	tcpm(0, POWER_SUPPLY_USB_TYPE_PD, 0, 0);
+	advance(10);
+	tcpm(0, POWER_SUPPLY_USB_TYPE_C, 0, 0);
+	advance(10);
+	expect(2, seq);
+	shutdown();
+}
+
 static void case_pps(void)
 {
 	static const int seq[] = { MTK_PD_CONNECT_PE_READY_SNK_APDO, MTK_PD_CONNECT_NONE };
@@ -282,7 +299,8 @@ int main(int argc, char **argv)
 		const char *name;
 		void (*run)(void);
 	} cases[] = {
-		{ "non-pd", case_non_pd }, { "pd", case_pd }, { "hard-reset", case_hard_reset }, { "pps", case_pps }, { "avs", case_avs },
+		{ "non-pd", case_non_pd }, { "pd", case_pd }, { "hard-reset", case_hard_reset },
+		{ "pd-detach", case_pd_detach }, { "pps", case_pps }, { "avs", case_avs },
 		{ "late", case_late }, { "error", case_error }, { "coalesced", case_coalesced },
 	};
 	unsigned int i;

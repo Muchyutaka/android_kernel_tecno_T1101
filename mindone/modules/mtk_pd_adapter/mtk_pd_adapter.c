@@ -108,7 +108,7 @@ static void mtk_pd_adapter_update(struct work_struct *work)
 	if (online <= 0) {
 		cancel_delayed_work(&info->settle_work);
 		WRITE_ONCE(info->rp_ma, 0);
-		if (pd && mtk_pd_adapter_pd_ready(info->pd_type))
+		if (pd && uv > 0 && mtk_pd_adapter_pd_ready(info->pd_type))
 			event = MTK_PD_CONNECT_HARD_RESET;
 		else if (info->pd_type != MTK_PD_CONNECT_NONE)
 			event = MTK_PD_CONNECT_NONE;

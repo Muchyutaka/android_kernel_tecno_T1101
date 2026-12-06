@@ -26,7 +26,7 @@
 #define OIS_BOOT_DELAY_MIN_MS	100
 #define OIS_BOOT_DELAY_MAX_MS	2000
 #define OIS_BOOT_RETRY_MS	30
-#define OIS_BOOT_RETRIES	6
+#define OIS_BOOT_RETRIES	20
 #define OIS_REG26_MAX		0x000f
 
 #define OIS_REG_CTRL		0x00
@@ -57,7 +57,7 @@ static const char *const ois_mode_names[] = {
 };
 
 static unsigned int default_mode = OIS_MODE_OIS;
-static unsigned int boot_delay_ms = 350;
+static unsigned int boot_delay_ms = 550;
 static int reg26_off = -1;
 static int reg26_center = -1;
 static int reg26_ois = -1;

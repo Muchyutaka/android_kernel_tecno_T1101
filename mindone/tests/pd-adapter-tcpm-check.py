@@ -12,14 +12,16 @@ SOURCE = 'mindone/modules/mtk_pd_adapter/mtk_pd_adapter.c'
 HEADER = 'mindone/modules/mtk_pd_adapter/adapter_class.h'
 CLASS_HEADER = 'mindone/modules/adapter_class/adapter_class.h'
 CONSUMERS = ('mindone/modules/mtk_charger_framework/mtk_basic_charger.c', 'mindone/modules/mtk_pd_charging/mtk_pd_hal.c')
-CASES = ('non-pd', 'pd', 'hard-reset', 'pps', 'avs', 'late', 'error', 'coalesced')
+CASES = ('non-pd', 'pd', 'hard-reset', 'pd-detach', 'pps', 'avs', 'late', 'error', 'coalesced')
 FORBIDDEN = re.compile(r'\b(tcpc_\w+|tcpm_\w+|register_tcp_dev_notifier|TCP_NOTIFY_\w+|power_supply_set_property)\b')
 MUTANTS = (
     ('typec-only-at-once', '\t\t} else if (info->pd_type == MTK_PD_CONNECT_NONE &&\n\t\t\t   !delayed_work_pending(&info->settle_work)) {\n'
      '\t\t\tschedule_delayed_work(&info->settle_work,\n\t\t\t\tmsecs_to_jiffies(MTK_PD_ADAPTER_TYPEC_SETTLE_MS));\n',
      '\t\t} else if (info->pd_type == MTK_PD_CONNECT_NONE) {\n'
      '\t\t\tmtk_pd_adapter_notify(info, MTK_PD_CONNECT_TYPEC_ONLY_SNK);\n'),
-    ('hard-reset-as-detach', '\t\tif (pd && mtk_pd_adapter_pd_ready(info->pd_type))\n', '\t\tif (0)\n'),
+    ('hard-reset-as-detach', '\t\tif (pd && uv > 0 && mtk_pd_adapter_pd_ready(info->pd_type))\n', '\t\tif (0)\n'),
+    ('detach-as-hard-reset', '\t\tif (pd && uv > 0 && mtk_pd_adapter_pd_ready(info->pd_type))\n',
+     '\t\tif (pd && mtk_pd_adapter_pd_ready(info->pd_type))\n'),
     ('default-rp-zero', '\treturn 500;\n}', '\treturn current_ma;\n}'),
     ('any-voltage', '\tif (mV == READ_ONCE(info->contract_mv) && mA > 0 &&\n', '\tif (mA > 0 &&\n'),
     ('cap-without-pd', '\tif (!info || type != MTK_PD ||\n\t    !mtk_pd_adapter_pd_ready(READ_ONCE(info->pd_type)))\n',

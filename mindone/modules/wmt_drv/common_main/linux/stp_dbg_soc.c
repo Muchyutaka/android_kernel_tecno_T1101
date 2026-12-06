@@ -272,13 +272,9 @@ static _osal_inline_ INT32 stp_dbg_soc_paged_dump(INT32 dump_sink)
 #endif
 
 			if (elapsed_time > EMI_SYNC_TIMEOUT) {
-#if !WMT_DBG_SUPPORT
 				STP_DBG_PR_ERR("Wait Timeout: %llu > %d\n", elapsed_time, EMI_SYNC_TIMEOUT);
-				/* Since customer's user/userdebug load get coredump via netlink(dump_sink==2). */
-				/* For UX, if get coredump timeout, skip it and do chip reset ASAP. */
-				if (dump_sink == 2)
+				if (stp_dbg_get_coredump_timeout_ms() < STP_CORE_DUMP_TIMEOUT)
 					abort = 1;
-#endif
 				goto paged_dump_end;
 			}
 			osal_sleep_ms(1);
@@ -344,6 +340,7 @@ static _osal_inline_ INT32 stp_dbg_soc_paged_dump(INT32 dump_sink)
 				break;
 			default:
 				STP_DBG_PR_ERR("unknown sink %d\n", dump_sink);
+				stp_dbg_stop_coredump_timer();
 				return -1;
 			}
 		} else
@@ -373,13 +370,9 @@ static _osal_inline_ INT32 stp_dbg_soc_paged_dump(INT32 dump_sink)
 			}
 			STP_DBG_PR_DBG("waiting chip put end, chip_state: %d\n", chip_state);
 			if (elapsed_time > EMI_SYNC_TIMEOUT) {
-#if !WMT_DBG_SUPPORT
 				STP_DBG_PR_ERR("Wait Timeout: %llu > %d\n", elapsed_time, EMI_SYNC_TIMEOUT);
-				/* Since customer's user/userdebug load get coredump via netlink(dump_sink==2). */
-				/* For UX, if wait sync state timeout, skip it and do chip reset ASAP. */
-				if (dump_sink == 2)
+				if (stp_dbg_get_coredump_timeout_ms() < STP_CORE_DUMP_TIMEOUT)
 					abort = 1;
-#endif
 				goto paged_dump_end;
 			}
 			osal_sleep_ms(1);
@@ -416,6 +409,9 @@ paged_dump_end:
 		}
 	} while (1);
 
+	stp_dbg_stop_coredump_timer();
+	if (ret == 0)
+		stp_dbg_set_coredump_timer_state(CORE_DUMP_DONE);
 	return ret;
 }
 
@@ -490,7 +486,8 @@ INT32 stp_dbg_soc_core_dump(INT32 dump_sink)
 {
 	INT32 ret = 0;
 
-	if (dump_sink == 0 || chip_reset_only == 1) {
+	if (dump_sink == 0 || chip_reset_only == 1 ||
+	    stp_dbg_get_coredump_timeout_ms() == 0) {
 		if (chip_reset_only) {
 			STP_DBG_PR_INFO("Chip reset only\n");
 			chip_reset_only = 0;

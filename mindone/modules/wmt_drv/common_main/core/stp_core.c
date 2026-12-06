@@ -3511,10 +3511,13 @@ INT32 mtk_wcn_stp_assert_timeout_handle(VOID)
 		STP_INFO_FUNC("host trigger fw assert timeout!\n");
 
 		wmt_lib_assert_timeout_dump();
-		if (mtk_wcn_stp_coredump_flag_get() != 0)
+		if (mtk_wcn_stp_coredump_flag_get() != 0) {
 			ret = stp_dbg_start_emi_dump();
-		else
+			if (ret < 0)
+				mtk_wcn_stp_ctx_restore();
+		} else {
 			mtk_wcn_stp_ctx_restore();
+		}
 	}
 	return ret;
 }

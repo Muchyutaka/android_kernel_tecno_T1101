@@ -228,6 +228,9 @@ typedef struct mtkstp_dbg_t {
 #else
 #define STP_EMI_DUMP_TIMEOUT  (5*1000)
 #endif
+#define STP_CORE_DUMP_TIMEOUT_DEFAULT_MS 1500U
+#define STP_EMI_DUMP_TIMEOUT_DEFAULT_MS 1500U
+#define STP_DUMP_TIMEOUT_MIN_MS 50U
 #define STP_OJB_NAME_SZ 20
 #define STP_CORE_DUMP_INFO_SZ 500
 #define STP_CORE_DUMP_INIT_SIZE 512
@@ -406,7 +409,10 @@ VOID stp_dbg_reset(VOID);
 
 MTKSTP_DBG_T *stp_dbg_init(PVOID btm_half);
 INT32 stp_dbg_deinit(MTKSTP_DBG_T *stp_dbg);
+UINT32 stp_dbg_get_coredump_timeout_ms(VOID);
+UINT32 stp_dbg_get_emi_dump_timeout_ms(VOID);
 INT32 stp_dbg_start_coredump_timer(VOID);
+INT32 stp_dbg_stop_coredump_timer(VOID);
 INT32 stp_dbg_start_emi_dump(VOID);
 INT32 stp_dbg_stop_emi_dump(VOID);
 INT32 stp_dbg_nl_send_data(const PINT8 buf, INT32 len);

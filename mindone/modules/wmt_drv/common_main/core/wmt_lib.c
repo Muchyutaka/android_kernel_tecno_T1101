@@ -51,6 +51,7 @@
 #include "stp_dbg.h"
 #include <linux/workqueue.h>
 #include <linux/rtc.h>
+#include <linux/freezer.h>
 
 /*******************************************************************************
 *                              C O N S T A N T S
@@ -108,6 +109,8 @@ static struct assert_work_st wmt_assert_work;
 static INT32 g_bt_no_acl_link = 1;
 static INT32 g_bt_no_br_acl_link = 1;
 static atomic_t g_AdieWorkable = ATOMIC_INIT(1);
+static DECLARE_WAIT_QUEUE_HEAD(wmt_rst_done_wq);
+static atomic_t wmt_rst_seq = ATOMIC_INIT(0);
 
 #define CONSYS_MET_WAIT	(1000*10) /* ms */
 #define MET_DUMP_MAX_NUM (1)
@@ -2160,11 +2163,12 @@ MTK_WCN_BOOL wmt_cdev_rstmsg_snd(ENUM_WMTRSTMSG_TYPE_T msg)
 
 	for (i = 0; i <= WMTDRV_TYPE_ANT; i++) {
 		/* <1> check if reset callback is registered */
-		if (pDevWmt->rFdrvCb.fDrvRst[i]) {
+		PF_WMT_CB cb = READ_ONCE(pDevWmt->rFdrvCb.fDrvRst[i]);
+
+		if (cb) {
 			/* <2> send the msg to this subfucntion */
 			/*src, dst, msg_type, msg_data, msg_size */
-			pDevWmt->rFdrvCb.fDrvRst[i] (WMTDRV_TYPE_WMT, i, WMTMSG_TYPE_RESET, &msg,
-						     sizeof(ENUM_WMTRSTMSG_TYPE_T));
+			cb(WMTDRV_TYPE_WMT, i, WMTMSG_TYPE_RESET, &msg, sizeof(ENUM_WMTRSTMSG_TYPE_T));
 			WMT_INFO_FUNC("type = %s, msg sent\n", drv_name[i]);
 		} else {
 			WMT_DBG_FUNC("type = %s, unregistered\n", drv_name[i]);
@@ -2344,6 +2348,37 @@ MTK_WCN_BOOL wmt_lib_sw_rst(INT32 baudRst)
 }
 
 
+MTK_WCN_BOOL wmt_lib_rst_busy(VOID)
+{
+	if (atomic_read_acquire(&wmt_rst_seq) ||
+	    osal_test_bit(WMT_STAT_RST_ON, &gDevWmt.state) ||
+	    mtk_wcn_stp_coredump_start_get() ||
+	    mtk_wcn_stp_get_wmt_trg_assert() ||
+	    READ_ONCE(chip_reset_only))
+		return MTK_WCN_BOOL_TRUE;
+	return MTK_WCN_BOOL_FALSE;
+}
+
+INT32 wmt_lib_wait_rst_done(UINT32 timeout_ms)
+{
+	unsigned long deadline = jiffies + msecs_to_jiffies(timeout_ms);
+	long slice = max_t(long, 1, msecs_to_jiffies(200));
+	long left, ret;
+
+	while (wmt_lib_rst_busy() == MTK_WCN_BOOL_TRUE) {
+		left = (long)(deadline - jiffies);
+		if (left <= 0)
+			return -ETIMEDOUT;
+		ret = wait_event_killable_timeout(wmt_rst_done_wq,
+						  wmt_lib_rst_busy() == MTK_WCN_BOOL_FALSE,
+						  min_t(long, left, slice));
+		if (ret < 0)
+			return -EINTR;
+		try_to_freeze();
+	}
+	return 0;
+}
+
 ENUM_WMTRSTRET_TYPE_T wmt_lib_cmb_rst(ENUM_WMTRSTSRC_TYPE_T src)
 {
 #define RETRYTIMES 10
@@ -2377,10 +2412,9 @@ ENUM_WMTRSTRET_TYPE_T wmt_lib_cmb_rst(ENUM_WMTRSTSRC_TYPE_T src)
 		}
 	}
 	/* <1> Consider the multi-context combo_rst case. */
-	if (osal_test_and_set_bit(WMT_STAT_RST_ON, &pDevWmt->state)) {
-		retval = WMTRSTRET_ONGOING;
-		goto rstDone;
-	}
+	if (osal_test_and_set_bit(WMT_STAT_RST_ON, &pDevWmt->state))
+		return WMTRSTRET_ONGOING;
+	atomic_set(&wmt_rst_seq, 1);
 	/* <2> Block all STP request */
 	if (wmt_lib_psm_lock_trylock() == 0) {
 		if (chip_reset_only == 1) {
@@ -2452,8 +2486,10 @@ ENUM_WMTRSTRET_TYPE_T wmt_lib_cmb_rst(ENUM_WMTRSTSRC_TYPE_T src)
 	mtk_wcn_stp_emi_dump_flag_ctrl(0);
 rstDone:
 	osal_clear_bit(WMT_STAT_RST_ON, &pDevWmt->state);
-	chip_reset_only = 0;
+	WRITE_ONCE(chip_reset_only, 0);
 	mtk_wcn_consys_sleep_info_restore();
+	atomic_set_release(&wmt_rst_seq, 0);
+	wake_up_all(&wmt_rst_done_wq);
 
 	return retval;
 }
@@ -2467,7 +2503,7 @@ MTK_WCN_BOOL wmt_lib_msgcb_reg(ENUM_WMTDRV_TYPE_T eType, PF_WMT_CB pCb)
 
 	if (eType >= 0 && eType <= WMTDRV_TYPE_ANT) {
 		WMT_DBG_FUNC("reg ok!\n");
-		pWmtDev->rFdrvCb.fDrvRst[eType] = pCb;
+		WRITE_ONCE(pWmtDev->rFdrvCb.fDrvRst[eType], pCb);
 		bRet = MTK_WCN_BOOL_TRUE;
 	} else {
 		WMT_WARN_FUNC("reg fail!\n");
@@ -2483,7 +2519,7 @@ MTK_WCN_BOOL wmt_lib_msgcb_unreg(ENUM_WMTDRV_TYPE_T eType)
 
 	if (eType >= 0 && eType <= WMTDRV_TYPE_WIFI) {
 		WMT_DBG_FUNC("unreg ok!\n");
-		pWmtDev->rFdrvCb.fDrvRst[eType] = NULL;
+		WRITE_ONCE(pWmtDev->rFdrvCb.fDrvRst[eType], NULL);
 		bRet = MTK_WCN_BOOL_TRUE;
 	} else {
 		WMT_WARN_FUNC("unreg fail!\n");

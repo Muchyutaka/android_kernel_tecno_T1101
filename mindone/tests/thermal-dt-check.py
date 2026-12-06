@@ -46,9 +46,9 @@ def validate(blob, merged):
         trips = [("trip-point@0", "passive", 85000, 5000, ("gpufreq",))]
         schema[name] = (0, 250, trips + ([hot] if merged and name == "gpu1" else []))
     schema["ap_ntc"] = (1000, 1000, [
-        ("hot", "hot", 42000, 1000, ()),
-        ("trip-point@1", "passive", 44000, 1000, ()),
-        ("trip-point@2", "passive", 49000, 1000, ("cpu0", "cpu6", "gpufreq"))])
+        ("hot", "hot", 46000, 1000, ()),
+        ("trip-point@1", "passive", 48000, 1000, ()),
+        ("trip-point@2", "passive", 53000, 1000, ("cpu0", "cpu6", "gpufreq"))])
     for name in ("soc1", "soc2", "md", "ltepa_ntc", "pmic6366_pmu",
                  "pmic6366_bk1", "pmic6366_bk2", "pmic6366_bk3", "consys"):
         schema[name] = (0, 0, [hot] if merged else [])
@@ -106,7 +106,7 @@ def main():
         validate(base, False)
         run("fdtoverlay", "-i", str(base), "-o", str(merged), str(overlay))
         validate(merged, True)
-        run("fdtput", "-t", "u", str(merged), "/thermal-zones/ap_ntc/trips/trip-point@2", "temperature", "50000")
+        run("fdtput", "-t", "u", str(merged), "/thermal-zones/ap_ntc/trips/trip-point@2", "temperature", "54000")
         try:
             validate(merged, True)
         except ValueError as error:
@@ -114,7 +114,7 @@ def main():
                 raise
         else:
             raise RuntimeError("Negative control accepted an incorrect skin trip")
-    print(json.dumps({"status": "PASS_M22_THERMAL_DT", "negative_control": "rejected_50000",
+    print(json.dumps({"status": "PASS_M22_THERMAL_DT", "negative_control": "rejected_54000",
                       "sha256": {k: hashlib.sha256(v).hexdigest() for k, v in inputs.items()}}))
 
 

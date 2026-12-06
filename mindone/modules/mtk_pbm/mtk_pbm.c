@@ -18,6 +18,8 @@
 #include <linux/kallsyms.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/rcupdate.h>
+#include <linux/units.h>
 
 #include "mtk_dynamic_loading_throttling.h"
 #include "mtk_pbm.h"
@@ -82,6 +84,7 @@ static int g_dlpt_need_do = 1;
 static int g_start_polling = 0;
 static DEFINE_MUTEX(pbm_mutex);
 static struct delayed_work poll_queue;
+static struct work_struct pbm_psy_work;
 static struct notifier_block pbm_nb;
 static bool g_pbm_update = false;
 static unsigned int gpu_max_pb = 0;
@@ -103,13 +106,14 @@ static unsigned int ma_to_mw(unsigned int bat_cur)
 
 	ret = power_supply_get_property(psy,
 		POWER_SUPPLY_PROP_VOLTAGE_NOW, &prop);
+	power_supply_put(psy);
 	if (ret || prop.intval < 0) {
 		pr_info("%s: POWER_SUPPLY_PROP_VOLTAGE_NOW fail\n", __func__);
 		return 0;
 	}
 
 	bat_vol = prop.intval / 1000;
-	ret_val = (bat_vol * bat_cur) / 1000;
+	ret_val = (unsigned int)(((u64)bat_vol * bat_cur) / 1000);
 	pr_info("[%s] %d(mV) * %d(mA) = %d(mW)\n",
 		__func__, bat_vol, bat_cur, ret_val);
 
@@ -166,34 +170,55 @@ static unsigned long hpf_get_power_md1(void)
 	return hpfmgr->loading_md1;
 }
 
+static unsigned long pbm_em_power_mw(struct em_perf_domain *em,
+	unsigned long raw_power)
+{
+	if (em->flags & EM_PERF_DOMAIN_MICROWATTS)
+		return raw_power / MICROWATT_PER_MILLIWATT;
+
+	return raw_power;
+}
+
 static u32 cpu_power_to_freq(struct cpu_pbm_policy *pbm_policy, u32 power)
 {
+	struct em_perf_state *table;
+	u32 freq;
 	int i;
 
-	if (!pbm_policy->em)
+	if (!pbm_policy->em || pbm_policy->max_perf_state == 0)
 		return 0;
 
+	rcu_read_lock();
+	table = em_perf_state_from_pd(pbm_policy->em);
 	for (i = pbm_policy->max_perf_state - 1; i > 0; i--) {
-		if (power >= em_perf_state_from_pd(pbm_policy->em)[i].power)
+		if (power >= pbm_em_power_mw(pbm_policy->em, table[i].power))
 			break;
 	}
+	freq = table[i].frequency;
+	rcu_read_unlock();
 
-	return em_perf_state_from_pd(pbm_policy->em)[i].frequency;
+	return freq;
 }
 
 static u32 cpu_freq_to_power(struct cpu_pbm_policy *pbm_policy, u32 freq)
 {
+	struct em_perf_state *table;
+	u32 power_mw;
 	int i;
 
-	if (!pbm_policy->em)
+	if (!pbm_policy->em || pbm_policy->max_perf_state == 0)
 		return 0;
 
+	rcu_read_lock();
+	table = em_perf_state_from_pd(pbm_policy->em);
 	for (i = pbm_policy->max_perf_state - 1; i > 0; i--) {
-		if (freq >= em_perf_state_from_pd(pbm_policy->em)[i].frequency)
+		if (freq >= table[i].frequency)
 			break;
 	}
+	power_mw = pbm_em_power_mw(pbm_policy->em, table[i].power);
+	rcu_read_unlock();
 
-	return em_perf_state_from_pd(pbm_policy->em)[i].power;
+	return power_mw;
 }
 
 static void mtk_cpu_dlpt_set_limit_by_pbm(unsigned int limit_power)
@@ -479,21 +504,38 @@ void pbm_check_and_run_polling(int uisoc, int pbm_stop)
 	}
 }
 
+static void pbm_psy_work_handler(struct work_struct *work)
+{
+	struct power_supply *psy;
+	union power_supply_propval val;
+	int ret;
+
+	psy = power_supply_get_by_name("battery");
+	if (!psy)
+		return;
+
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &val);
+	power_supply_put(psy);
+	if (ret)
+		return;
+
+	mutex_lock(&pbm_mutex);
+	uisoc = val.intval;
+	pbm_check_and_run_polling(uisoc, pbm_ctrl.pbm_stop);
+	mutex_unlock(&pbm_mutex);
+}
+
 int pbm_psy_event(struct notifier_block *nb, unsigned long event, void *v)
 {
 	struct power_supply *psy = v;
-	union power_supply_propval val;
-	int ret;
+
+	if (!psy || !psy->desc || !psy->desc->name)
+		return NOTIFY_DONE;
 
 	if (strcmp(psy->desc->name, "battery") != 0)
 		return NOTIFY_DONE;
 
-	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &val);
-	if (ret)
-		return NOTIFY_DONE;
-
-	uisoc = val.intval;
-	pbm_check_and_run_polling(uisoc, pbm_ctrl.pbm_stop);
+	schedule_work(&pbm_psy_work);
 
 	return NOTIFY_DONE;
 }
@@ -502,7 +544,7 @@ void kicker_pbm_by_dlpt(int i_max)
 {
 	struct mrp mrpmgr = {0};
 
-	mrpmgr.loading_dlpt = ma_to_mw(i_max);
+	mrpmgr.loading_dlpt = (i_max > 0) ? ma_to_mw((unsigned int)i_max) : 0;
 	mtk_power_budget_manager(KR_DLPT, &mrpmgr);
 }
 
@@ -681,6 +723,7 @@ static void lookup_tracepoints(struct tracepoint *tp, void *ignore)
 void pbm_tracepoint_cleanup(void)
 {
 	int i;
+	bool unregistered = false;
 
 	FOR_EACH_INTEREST(i) {
 		if (pbm_tracepoints[i].registered) {
@@ -688,8 +731,11 @@ void pbm_tracepoint_cleanup(void)
 				pbm_tracepoints[i].tp,
 				pbm_tracepoints[i].func, NULL);
 			pbm_tracepoints[i].registered = false;
+			unregistered = true;
 		}
 	}
+	if (unregistered)
+		tracepoint_synchronize_unregister();
 }
 
 void register_pbm_notify(void *oc_cb, enum PBM_PRIO_TAG prio_val)
@@ -918,109 +964,33 @@ static int mt_pbm_create_procfs(void)
 	return 0;
 }
 
-static int pbm_probe(struct platform_device *pdev)
+static struct notifier_block pbm_pm_nb = {
+	.notifier_call = _mt_pbm_pm_callback,
+};
+
+static bool pbm_policies_ready(void)
 {
-	struct cpufreq_policy *policy;
-	struct cpu_pbm_policy *pbm_policy;
-	struct device_node *np;
-	unsigned int i;
-	int cpu, ret;
+	int cpu;
+	bool found = false;
 
-	np = of_find_compatible_node(NULL, NULL, "mediatek,pbm");
+	for_each_online_cpu(cpu) {
+		struct cpufreq_policy *policy = cpufreq_cpu_get(cpu);
+		struct em_perf_domain *em;
 
-	if (!np) {
-		dev_notice(&pdev->dev, "get pbm node fail\n");
-		return -ENODATA;
-	}
-
-	mt_pbm_create_procfs();
-
-	pm_notifier(_mt_pbm_pm_callback, 0);
-	pbm_nb.notifier_call = pbm_psy_event;
-	ret = power_supply_reg_notifier(&pbm_nb);
-	if (ret) {
-		pr_notice("pbm power_supply_reg_notifier fail\n");
-		return ret;
-	}
-
-	for_each_kernel_tracepoint(lookup_tracepoints, NULL);
-
-	FOR_EACH_INTEREST(i) {
-		if (pbm_tracepoints[i].tp == NULL) {
-			pr_info("pbm Error, %s not found\n", pbm_tracepoints[i].name);
-			pbm_tracepoint_cleanup();
-			return -1;
-		}
-	}
-	ret = tracepoint_probe_register(pbm_tracepoints[0].tp, pbm_tracepoints[0].func,  NULL);
-	pbm_tracepoints[0].registered = true;
-
-	if (!ret)
-		pbm_tracepoints[0].registered = true;
-	else
-		pr_info("cpu_frequency: Couldn't activate tracepoint\n");
-
-#if IS_ENABLED(CONFIG_MTK_DYNAMIC_LOADING_POWER_THROTTLING)
-	register_dlpt_notify(&kicker_pbm_by_dlpt, DLPT_PRIO_PBM);
-#endif
-
-	for_each_possible_cpu(cpu) {
-		policy = cpufreq_cpu_get(cpu);
 		if (!policy)
-			continue;
-
-		if (policy->cpu == cpu) {
-			pbm_policy = kzalloc(sizeof(*pbm_policy), GFP_KERNEL);
-			if (!pbm_policy)
-				return -ENOMEM;
-
-			i = cpufreq_table_count_valid_entries(policy);
-			if (!i) {
-				pr_info("%s: CPUFreq table not found or has no valid entries\n",
-					 __func__);
-				kfree(pbm_policy);
-				return -ENODEV;
-			}
-
-			pbm_policy->em = em_cpu_get(policy->cpu);
-			if (pbm_policy->em) {
-				pbm_policy->max_perf_state = pbm_policy->em->nr_perf_states;
-			} else {
-				pr_info("%s: Fail to get em from cpu %d\n",
-					__func__, policy->cpu);
-			}
-			pbm_policy->policy = policy;
-			pbm_policy->cpu = cpu;
-			pbm_policy->power_weight = DEFAULT_PBM_WEIGHT;
-
-			ret = freq_qos_add_request(&policy->constraints,
-				&pbm_policy->qos_req, FREQ_QOS_MAX,
-				FREQ_QOS_MAX_DEFAULT_VALUE);
-
-			if (ret < 0) {
-				pr_notice("%s: Fail to add freq constraint (%d)\n",
-					__func__, ret);
-				kfree(pbm_policy);
-				return ret;
-			}
-			list_add_tail(&pbm_policy->cpu_pbm_list, &pbm_policy_list);
-		}
+			return false;
+		em = em_cpu_get(policy->cpu);
+		cpufreq_cpu_put(policy);
+		if (!em)
+			return false;
+		found = true;
 	}
-
-	INIT_DELAYED_WORK(&poll_queue, pbm_thread_handle);
-	pbm_ctrl.pbm_drv_done = 1;
-
-	return ret;
+	return found;
 }
 
-static void pbm_remove(struct platform_device *pdev)
+static void pbm_cleanup_policies(void)
 {
 	struct cpu_pbm_policy *pbm_policy, *pbm_policy_t;
-
-	cancel_delayed_work_sync(&poll_queue);
-	//unlimit CG
-	mtk_cpu_dlpt_unlimit_by_pbm();
-	mtk_gpufreq_set_power_limit_by_pbm(0);
 
 	list_for_each_entry_safe(pbm_policy, pbm_policy_t, &pbm_policy_list, cpu_pbm_list) {
 		freq_qos_remove_request(&pbm_policy->qos_req);
@@ -1028,8 +998,157 @@ static void pbm_remove(struct platform_device *pdev)
 		list_del(&pbm_policy->cpu_pbm_list);
 		kfree(pbm_policy);
 	}
+}
 
-	return;
+static int pbm_probe(struct platform_device *pdev)
+{
+	struct cpufreq_policy *policy;
+	struct cpu_pbm_policy *pbm_policy;
+	struct device_node *np;
+	unsigned int i, nr_clusters = 0;
+	int cpu, ret;
+
+	np = of_find_compatible_node(NULL, NULL, "mediatek,pbm");
+	if (!np) {
+		dev_notice(&pdev->dev, "get pbm node fail\n");
+		return -ENODATA;
+	}
+	of_node_put(np);
+
+	if (!pbm_policies_ready())
+		return -EPROBE_DEFER;
+
+	for_each_possible_cpu(cpu) {
+		policy = cpufreq_cpu_get(cpu);
+		if (!policy)
+			continue;
+
+		if (policy->cpu != cpu) {
+			cpufreq_cpu_put(policy);
+			continue;
+		}
+
+		pbm_policy = kzalloc(sizeof(*pbm_policy), GFP_KERNEL);
+		if (!pbm_policy) {
+			cpufreq_cpu_put(policy);
+			ret = -ENOMEM;
+			goto err_policies;
+		}
+
+		i = cpufreq_table_count_valid_entries(policy);
+		if (!i) {
+			pr_info("%s: CPUFreq table not found or has no valid entries\n",
+				 __func__);
+			kfree(pbm_policy);
+			cpufreq_cpu_put(policy);
+			ret = -ENODEV;
+			goto err_policies;
+		}
+
+		pbm_policy->em = em_cpu_get(policy->cpu);
+		if (pbm_policy->em) {
+			pbm_policy->max_perf_state = pbm_policy->em->nr_perf_states;
+		} else {
+			pr_info("%s: Fail to get em from cpu %d\n",
+				__func__, policy->cpu);
+		}
+		pbm_policy->policy = policy;
+		pbm_policy->cpu = cpu;
+		pbm_policy->power_weight = DEFAULT_PBM_WEIGHT;
+
+		ret = freq_qos_add_request(&policy->constraints,
+			&pbm_policy->qos_req, FREQ_QOS_MAX,
+			FREQ_QOS_MAX_DEFAULT_VALUE);
+		if (ret < 0) {
+			pr_notice("%s: Fail to add freq constraint (%d)\n",
+				__func__, ret);
+			kfree(pbm_policy);
+			cpufreq_cpu_put(policy);
+			goto err_policies;
+		}
+		list_add_tail(&pbm_policy->cpu_pbm_list, &pbm_policy_list);
+		nr_clusters++;
+	}
+
+	if (list_empty(&pbm_policy_list))
+		return dev_err_probe(&pdev->dev, -EPROBE_DEFER,
+				     "no cpufreq clusters registered yet\n");
+
+	INIT_DEFERRABLE_WORK(&poll_queue, pbm_thread_handle);
+	INIT_WORK(&pbm_psy_work, pbm_psy_work_handler);
+
+	mt_pbm_create_procfs();
+
+	ret = register_pm_notifier(&pbm_pm_nb);
+	if (ret) {
+		pr_notice("pbm register_pm_notifier fail\n");
+		goto err_proc;
+	}
+
+	pbm_nb.notifier_call = pbm_psy_event;
+	ret = power_supply_reg_notifier(&pbm_nb);
+	if (ret) {
+		pr_notice("pbm power_supply_reg_notifier fail\n");
+		goto err_pm;
+	}
+
+	for_each_kernel_tracepoint(lookup_tracepoints, NULL);
+
+	FOR_EACH_INTEREST(i) {
+		if (pbm_tracepoints[i].tp == NULL) {
+			pr_info("pbm Error, %s not found\n", pbm_tracepoints[i].name);
+			ret = -ENOENT;
+			goto err_psy;
+		}
+	}
+	ret = tracepoint_probe_register(pbm_tracepoints[0].tp, pbm_tracepoints[0].func, NULL);
+	if (!ret)
+		pbm_tracepoints[0].registered = true;
+	else
+		pr_info("cpu_frequency: Couldn't activate tracepoint\n");
+
+	pbm_ctrl.pbm_drv_done = 1;
+
+#if IS_ENABLED(CONFIG_MTK_DYNAMIC_LOADING_POWER_THROTTLING)
+	register_dlpt_notify(&kicker_pbm_by_dlpt, DLPT_PRIO_PBM);
+#endif
+
+	pr_info("mtk_pbm: registered %u clusters\n", nr_clusters);
+
+	return 0;
+
+err_psy:
+	pbm_tracepoint_cleanup();
+	power_supply_unreg_notifier(&pbm_nb);
+	cancel_work_sync(&pbm_psy_work);
+	cancel_delayed_work_sync(&poll_queue);
+err_pm:
+	unregister_pm_notifier(&pbm_pm_nb);
+err_proc:
+	remove_proc_subtree("pbm", NULL);
+err_policies:
+	pbm_cleanup_policies();
+	return ret;
+}
+
+static void pbm_remove(struct platform_device *pdev)
+{
+	pbm_ctrl.pbm_drv_done = 0;
+	g_start_polling = 0;
+#if IS_ENABLED(CONFIG_MTK_DYNAMIC_LOADING_POWER_THROTTLING)
+	register_dlpt_notify(NULL, DLPT_PRIO_PBM);
+#endif
+	power_supply_unreg_notifier(&pbm_nb);
+	unregister_pm_notifier(&pbm_pm_nb);
+	pbm_tracepoint_cleanup();
+	cancel_work_sync(&pbm_psy_work);
+	cancel_delayed_work_sync(&poll_queue);
+	mutex_lock(&pbm_mutex);
+	mtk_cpu_dlpt_unlimit_by_pbm();
+	mtk_gpufreq_set_power_limit_by_pbm(0);
+	pbm_cleanup_policies();
+	mutex_unlock(&pbm_mutex);
+	remove_proc_subtree("pbm", NULL);
 }
 
 static const struct of_device_id pbm_of_match[] = {
@@ -1051,3 +1170,4 @@ module_platform_driver(pbm_driver);
 MODULE_AUTHOR("Samuel Hsieh");
 MODULE_DESCRIPTION("MTK power budget management");
 MODULE_LICENSE("GPL");
+MODULE_SOFTDEP("pre: mediatek_cpufreq_hw");

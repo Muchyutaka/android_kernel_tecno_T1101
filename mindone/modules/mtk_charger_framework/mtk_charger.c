@@ -2520,6 +2520,59 @@ static int pdpe_update_boot_mode(struct mtk_charger *info,int boot_mode)
 }
 //prize end
 
+static enum power_supply_property ac_psy_properties[] = {
+	POWER_SUPPLY_PROP_ONLINE,
+};
+
+static int psy_ac_get_property(struct power_supply *psy,
+	enum power_supply_property psp, union power_supply_propval *val)
+{
+	struct mtk_charger *info = power_supply_get_drvdata(psy);
+
+	if (!info || psp != POWER_SUPPLY_PROP_ONLINE)
+		return -EINVAL;
+	val->intval = READ_ONCE(info->ac_online) ? 1 : 0;
+	return 0;
+}
+
+static bool mtk_charger_is_pd_ready(int pd_type)
+{
+	return pd_type == MTK_PD_CONNECT_PE_READY_SNK ||
+	       pd_type == MTK_PD_CONNECT_PE_READY_SNK_PD30 ||
+	       pd_type == MTK_PD_CONNECT_PE_READY_SNK_APDO;
+}
+
+static void mtk_charger_ac_update(struct mtk_charger *info)
+{
+	bool online = false;
+	bool changed = false;
+	int chr_type;
+	int usb_type;
+	int pd_type;
+
+	if (!info || IS_ERR_OR_NULL(info->ac_psy))
+		return;
+
+	mutex_lock(&info->ac_lock);
+	chr_type = READ_ONCE(info->chr_type);
+	usb_type = READ_ONCE(info->usb_type);
+	pd_type = READ_ONCE(info->pd_type);
+	if (chr_type != POWER_SUPPLY_TYPE_UNKNOWN &&
+	    (mtk_charger_is_pd_ready(pd_type) ||
+	     chr_type == POWER_SUPPLY_TYPE_USB_DCP ||
+	     (chr_type == POWER_SUPPLY_TYPE_USB &&
+	      usb_type == POWER_SUPPLY_USB_TYPE_DCP)))
+		online = true;
+	if (info->ac_online != online) {
+		WRITE_ONCE(info->ac_online, online);
+		changed = true;
+	}
+	mutex_unlock(&info->ac_lock);
+
+	if (changed)
+		power_supply_changed(info->ac_psy);
+}
+
 static int mtk_charger_force_disable_power_path(struct mtk_charger *info,
 	int idx, bool disable);
 static int mtk_charger_plug_out(struct mtk_charger *info)
@@ -2531,7 +2584,7 @@ static int mtk_charger_plug_out(struct mtk_charger *info)
 	int i;
 
 	chr_err("%s\n", __func__);
-	info->chr_type = POWER_SUPPLY_TYPE_UNKNOWN;
+	WRITE_ONCE(info->chr_type, POWER_SUPPLY_TYPE_UNKNOWN);
 	info->charger_thread_polling = false;
 	info->pd_reset = false;
 	info->is_chg_done = false;
@@ -2557,6 +2610,7 @@ static int mtk_charger_plug_out(struct mtk_charger *info)
 	mtk_charger_force_disable_power_path(info, CHG1_SETTING, true);
 
 	power_supply_changed(info->psy1);
+	mtk_charger_ac_update(info);
 
 	if (info->enable_vbat_mon)
 		charger_dev_enable_6pin_battery_charging(info->chg1_dev, false);
@@ -2574,8 +2628,8 @@ static int mtk_charger_plug_in(struct mtk_charger *info,
 	chr_debug("%s\n",
 		__func__);
 
-	info->chr_type = chr_type;
-	info->usb_type = get_usb_type(info);
+	WRITE_ONCE(info->chr_type, chr_type);
+	WRITE_ONCE(info->usb_type, get_usb_type(info));
 	info->charger_thread_polling = true;
 
 	info->can_charging = true;
@@ -2610,6 +2664,7 @@ static int mtk_charger_plug_in(struct mtk_charger *info,
 	mtk_charger_force_disable_power_path(info, CHG1_SETTING, false);
 
 	power_supply_changed(info->psy1);
+	mtk_charger_ac_update(info);
 
 	return 0;
 }
@@ -2637,8 +2692,9 @@ static bool mtk_is_charger_on(struct mtk_charger *info)
 		if (info->chr_type == POWER_SUPPLY_TYPE_UNKNOWN)
 			mtk_charger_plug_in(info, chr_type);
 		else {
-			info->chr_type = chr_type;
-			info->usb_type = get_usb_type(info);
+			WRITE_ONCE(info->chr_type, chr_type);
+			WRITE_ONCE(info->usb_type, get_usb_type(info));
+			mtk_charger_ac_update(info);
 		}
 
 		if (info->cable_out_cnt > 0) {
@@ -3551,7 +3607,7 @@ int notify_adapter_event(struct notifier_block *notifier,
 	case  MTK_PD_CONNECT_NONE:
 		mutex_lock(&pinfo->pd_lock);
 		chr_err("PD Notify Detach\n");
-		pinfo->pd_type = MTK_PD_CONNECT_NONE;
+		WRITE_ONCE(pinfo->pd_type, MTK_PD_CONNECT_NONE);
 		pinfo->pd_reset = false;
 		mutex_unlock(&pinfo->pd_lock);
 		mtk_chg_alg_notify_call(pinfo, EVT_DETACH, 0);
@@ -3562,7 +3618,7 @@ int notify_adapter_event(struct notifier_block *notifier,
 	case MTK_PD_CONNECT_HARD_RESET:
 		mutex_lock(&pinfo->pd_lock);
 		chr_err("PD Notify HardReset\n");
-		pinfo->pd_type = MTK_PD_CONNECT_NONE;
+		WRITE_ONCE(pinfo->pd_type, MTK_PD_CONNECT_NONE);
 		pinfo->pd_reset = true;
 		mutex_unlock(&pinfo->pd_lock);
 		mtk_chg_alg_notify_call(pinfo, EVT_HARDRESET, 0);
@@ -3573,7 +3629,7 @@ int notify_adapter_event(struct notifier_block *notifier,
 	case MTK_PD_CONNECT_PE_READY_SNK:
 		mutex_lock(&pinfo->pd_lock);
 		chr_err("PD Notify fixe voltage ready\n");
-		pinfo->pd_type = MTK_PD_CONNECT_PE_READY_SNK;
+		WRITE_ONCE(pinfo->pd_type, MTK_PD_CONNECT_PE_READY_SNK);
 		pinfo->pd_reset = false;
 		mutex_unlock(&pinfo->pd_lock);
 		_wake_up_charger(pinfo);
@@ -3583,7 +3639,7 @@ int notify_adapter_event(struct notifier_block *notifier,
 	case MTK_PD_CONNECT_PE_READY_SNK_PD30:
 		mutex_lock(&pinfo->pd_lock);
 		chr_err("PD Notify PD30 ready\r\n");
-		pinfo->pd_type = MTK_PD_CONNECT_PE_READY_SNK_PD30;
+		WRITE_ONCE(pinfo->pd_type, MTK_PD_CONNECT_PE_READY_SNK_PD30);
 		pinfo->pd_reset = false;
 		mutex_unlock(&pinfo->pd_lock);
 		_wake_up_charger(pinfo);
@@ -3593,7 +3649,7 @@ int notify_adapter_event(struct notifier_block *notifier,
 	case MTK_PD_CONNECT_PE_READY_SNK_APDO:
 		mutex_lock(&pinfo->pd_lock);
 		chr_err("PD Notify APDO Ready\n");
-		pinfo->pd_type = MTK_PD_CONNECT_PE_READY_SNK_APDO;
+		WRITE_ONCE(pinfo->pd_type, MTK_PD_CONNECT_PE_READY_SNK_APDO);
 		pinfo->pd_reset = false;
 		mutex_unlock(&pinfo->pd_lock);
 		/* PE40 is ready */
@@ -3603,7 +3659,7 @@ int notify_adapter_event(struct notifier_block *notifier,
 	case MTK_PD_CONNECT_TYPEC_ONLY_SNK:
 		mutex_lock(&pinfo->pd_lock);
 		chr_err("PD Notify Type-C Ready\n");
-		pinfo->pd_type = MTK_PD_CONNECT_TYPEC_ONLY_SNK;
+		WRITE_ONCE(pinfo->pd_type, MTK_PD_CONNECT_TYPEC_ONLY_SNK);
 		pinfo->pd_reset = false;
 		mutex_unlock(&pinfo->pd_lock);
 		/* type C is ready */
@@ -3620,6 +3676,7 @@ int notify_adapter_event(struct notifier_block *notifier,
 		mtk_chgstat_notify(pinfo);
 		break;
 	}
+	mtk_charger_ac_update(pinfo);
 	return NOTIFY_DONE;
 }
 
@@ -3722,6 +3779,7 @@ static int mtk_charger_probe(struct platform_device *pdev)
 	mutex_init(&info->cable_out_lock);
 	mutex_init(&info->charger_lock);
 	mutex_init(&info->pd_lock);
+	mutex_init(&info->ac_lock);
 	for (i = 0; i < CHG2_SETTING + 1; i++) {
 		mutex_init(&info->pp_lock[i]);
 		info->force_disable_pp[i] = false;
@@ -3785,6 +3843,18 @@ static int mtk_charger_probe(struct platform_device *pdev)
 	if (IS_ERR(info->psy1))
 		chr_err("register psy1 fail:%ld\n",
 			PTR_ERR(info->psy1));
+
+	info->ac_desc.name = "ac";
+	info->ac_desc.type = POWER_SUPPLY_TYPE_MAINS;
+	info->ac_desc.properties = ac_psy_properties;
+	info->ac_desc.num_properties = ARRAY_SIZE(ac_psy_properties);
+	info->ac_desc.get_property = psy_ac_get_property;
+	info->ac_cfg.drv_data = info;
+	info->ac_cfg.no_wakeup_source = true;
+	info->ac_psy = power_supply_register(&pdev->dev, &info->ac_desc,
+			&info->ac_cfg);
+	if (IS_ERR(info->ac_psy))
+		chr_err("register ac_psy fail:%ld\n", PTR_ERR(info->ac_psy));
 
 	info->psy_desc2.name = "mtk-slave-charger";
 	info->psy_desc2.type = POWER_SUPPLY_TYPE_UNKNOWN;

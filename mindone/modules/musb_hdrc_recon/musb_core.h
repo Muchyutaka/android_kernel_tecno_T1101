@@ -20,6 +20,7 @@
 #include <musb.h>
 #include <musb_dr.h>
 #include <linux/pm_wakeup.h>
+#include <linux/pm_qos.h>
 #include <linux/clk.h>
 #if IS_ENABLED(CONFIG_MTK_CHARGER)
 extern enum charger_type mt_get_charger_type(void);
@@ -508,7 +509,12 @@ struct musb {
 	bool usb_resume_deferred;
 	unsigned long defer_resume_count;
 	unsigned long full_resume_count;
+	struct pm_qos_request isoc_qos_req;
+	struct work_struct isoc_qos_work;
+	bool isoc_qos_active;
 };
+
+void musb_isoc_qos_sync(struct musb *musb);
 
 static inline struct musb *gadget_to_musb(struct usb_gadget *g)
 {

@@ -58,6 +58,7 @@ struct device {
 };
 struct platform_device { struct device dev; };
 struct i2c_client { int dummy; };
+struct delayed_work { int dummy; };
 struct wakeup_source { int dummy; };
 struct pinctrl { int id; };
 struct pinctrl_state { const char *name; };

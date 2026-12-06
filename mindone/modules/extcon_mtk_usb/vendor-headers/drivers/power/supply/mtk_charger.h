@@ -410,6 +410,11 @@ struct mtk_charger {
 	//enum sw_chg_state wireless_chg_state;
 	//prize end
 	int pre_battery_ntc;// drv add by liuruiqian
+	struct power_supply_desc ac_desc;
+	struct power_supply_config ac_cfg;
+	struct power_supply *ac_psy;
+	struct mutex ac_lock;
+	bool ac_online;
 };
 
 static inline int mtk_chg_alg_notify_call(struct mtk_charger *info,

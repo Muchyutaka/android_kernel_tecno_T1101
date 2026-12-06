@@ -15,6 +15,7 @@
 #include "policy.h"
 #include <linux/mutex.h>
 #include <linux/delay.h>
+#include <linux/workqueue.h>
 #include <linux/pinctrl/consumer.h>
 
 #define ETA6965_REG_00		0x00
@@ -83,6 +84,10 @@ struct eta6965_device {
 	bool			otg_desired;
 	bool			suspend_reg08_valid;
 	u8			suspend_reg08;
+	struct delayed_work	otg_off_work;
+	u8			otg_off_checks;
+	bool			otg_off_notified;
+	u8			otg_off_status;
 	struct wakeup_source	*ws;
 	int			usb_input_current_limit;
 	struct pinctrl		*pinctrl;
@@ -383,6 +388,85 @@ static int eta_op_is_safety_timer_enabled(struct charger_device *dev, bool *en)
 		*en = value != 0;
 	return ret;
 }
+#define ETA6965_OTG_OFF_DELAY_MS	200
+#define ETA6965_OTG_OFF_SETTLE_MS	600
+#define ETA6965_OTG_OFF_CHECKS		2
+
+static void eta6965_otg_off_arm_locked(struct eta6965_device *eta, bool hold_ws)
+{
+	if (eta->is_secondary)
+		return;
+	eta->otg_off_checks = ETA6965_OTG_OFF_CHECKS;
+	eta->otg_off_notified = false;
+	eta->otg_off_status = 0;
+	if (hold_ws && eta->ws)
+		__pm_wakeup_event(eta->ws, ETA6965_OTG_OFF_DELAY_MS +
+					   ETA6965_OTG_OFF_SETTLE_MS + 200);
+	mod_delayed_work(system_wq, &eta->otg_off_work,
+			 msecs_to_jiffies(ETA6965_OTG_OFF_DELAY_MS));
+}
+
+static void eta6965_otg_off_disarm_locked(struct eta6965_device *eta)
+{
+	eta->otg_off_checks = 0;
+	eta->otg_off_notified = false;
+	eta->otg_off_status = 0;
+	cancel_delayed_work(&eta->otg_off_work);
+}
+
+static void eta6965_otg_off_work_fn(struct work_struct *work)
+{
+	struct eta6965_device *eta =
+		container_of(to_delayed_work(work), struct eta6965_device,
+			     otg_off_work);
+	bool notify = false;
+	u8 reg08 = 0;
+	int rc;
+
+	mutex_lock(&eta6965_binding_lock);
+	mutex_lock(&eta->lock);
+	if (READ_ONCE(eta->suspended)) {
+		if (eta->otg_off_checks) {
+			eta->notify_on_resume = true;
+			eta->otg_off_checks = 0;
+		}
+		mutex_unlock(&eta->lock);
+		mutex_unlock(&eta6965_binding_lock);
+		return;
+	}
+	if (!eta->otg_off_checks) {
+		mutex_unlock(&eta->lock);
+		mutex_unlock(&eta6965_binding_lock);
+		return;
+	}
+	rc = mindone_eta_io_read(eta, ETA6965_REG_08, &reg08);
+	eta->otg_off_checks--;
+	if (!rc && (reg08 & REG08_PG_STAT_MASK)) {
+		u8 status = reg08 & (REG08_VBUS_STAT_MASK | REG08_PG_STAT_MASK |
+				     REG08_CHRG_STAT_MASK);
+
+		if (!eta->otg_off_notified || status != eta->otg_off_status) {
+			eta->otg_off_notified = true;
+			eta->otg_off_status = status;
+			notify = true;
+		}
+	}
+	if (eta->otg_off_checks > 0)
+		mod_delayed_work(system_wq, &eta->otg_off_work,
+				 msecs_to_jiffies(ETA6965_OTG_OFF_SETTLE_MS));
+	mutex_unlock(&eta->lock);
+
+	if (notify && eta6965_otg_binding &&
+	    eta6965_otg_binding->active &&
+	    eta6965_otg_binding->eta == eta &&
+	    eta6965_otg_binding->psy) {
+		if (eta->ws)
+			__pm_wakeup_event(eta->ws, 2000);
+		power_supply_changed(eta6965_otg_binding->psy);
+	}
+	mutex_unlock(&eta6965_binding_lock);
+}
+
 static int eta6965_set_otg(struct eta6965_device *eta, bool en)
 {
 	int ret = eta6965_logic(eta, ETA_OP_ENABLE_OTG, en, NULL);
@@ -395,6 +479,8 @@ static int eta6965_set_otg(struct eta6965_device *eta, bool en)
 		if (suspended) {
 			eta->otg_pending = true;
 			eta->otg_desired = en;
+			if (en)
+				eta6965_otg_off_disarm_locked(eta);
 		}
 		mutex_unlock(&eta->lock);
 		if (suspended)
@@ -404,6 +490,10 @@ static int eta6965_set_otg(struct eta6965_device *eta, bool en)
 	if (!ret) {
 		mutex_lock(&eta->lock);
 		eta->otg_pending = false;
+		if (en)
+			eta6965_otg_off_disarm_locked(eta);
+		else
+			eta6965_otg_off_arm_locked(eta, true);
 		mutex_unlock(&eta->lock);
 	}
 	return ret;
@@ -740,6 +830,7 @@ static int eta6965_probe(struct i2c_client *client)
 	eta->dev = &client->dev;
 	eta->usb_input_current_limit = 0;
 	mutex_init(&eta->lock);
+	INIT_DELAYED_WORK(&eta->otg_off_work, eta6965_otg_off_work_fn);
 	i2c_set_clientdata(client, eta);
 
 	ret = eta6965_read_byte(eta, ETA6965_REG_0A, &status);
@@ -811,6 +902,12 @@ static void eta6965_remove(struct i2c_client *client)
 	if (g_eta6965_sec == eta)
 		g_eta6965_sec = NULL;
 	mutex_unlock(&eta6965_binding_lock);
+	if (eta) {
+		mutex_lock(&eta->lock);
+		eta->otg_off_checks = 0;
+		mutex_unlock(&eta->lock);
+		cancel_delayed_work_sync(&eta->otg_off_work);
+	}
 	if (eta && !IS_ERR(eta->chg_dev))
 		charger_device_unregister(eta->chg_dev);
 	if (eta && eta->ws)
@@ -838,9 +935,11 @@ static int eta6965_suspend(struct device *dev)
 		eta->suspend_reg08_valid =
 			mindone_eta_io_read(eta, ETA6965_REG_08,
 					    &eta->suspend_reg08) == 0;
-		eta->notify_on_resume = false;
+		eta->notify_on_resume = eta->otg_off_checks > 0;
+		eta->otg_off_checks = 0;
 		WRITE_ONCE(eta->suspended, true);
 		mutex_unlock(&eta->lock);
+		cancel_delayed_work_sync(&eta->otg_off_work);
 	}
 	return 0;
 }
@@ -878,10 +977,15 @@ static int eta6965_resume(struct device *dev)
 		if (replay_otg) {
 			rc = eta6965_logic(eta, ETA_OP_ENABLE_OTG, otg_desired,
 					   NULL);
-			if (rc)
+			if (rc) {
 				dev_warn(eta->dev,
 					 "eta6965: deferred otg %u apply failed: %d\n",
 					 otg_desired, rc);
+			} else if (!otg_desired) {
+				mutex_lock(&eta->lock);
+				eta6965_otg_off_arm_locked(eta, false);
+				mutex_unlock(&eta->lock);
+			}
 		}
 		if (notify && eta6965_otg_binding &&
 		    eta6965_otg_binding->active &&

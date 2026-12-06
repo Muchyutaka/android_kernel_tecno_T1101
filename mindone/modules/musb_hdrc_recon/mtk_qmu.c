@@ -1425,8 +1425,8 @@ void h_qmu_done_rx(struct musb *musb, u8 ep_num)
 
 			musb_advance_schedule(musb, urb, hw_ep, USB_DIR_IN);
 
-			if (!hw_ep->in_qh) {
-				DBG(0,
+			if (hw_ep->in_qh != qh) {
+				DBG(1,
 					"hw_ep:%d, QH NULL after advance_schedule\n"
 					, ep_num);
 				return;
@@ -1574,8 +1574,8 @@ void h_qmu_done_tx(struct musb *musb, u8 ep_num)
 
 			musb_advance_schedule(musb, urb, hw_ep, USB_DIR_OUT);
 
-			if (!hw_ep->out_qh) {
-				DBG(0,
+			if (hw_ep->out_qh != qh) {
+				DBG(1,
 					"hw_ep:%d, QH NULL after advance_schedule\n"
 						, ep_num);
 				return;

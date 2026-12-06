@@ -12,6 +12,8 @@
 #include <linux/fb.h>
 #include <linux/spinlock.h>
 #include <linux/suspend.h>
+#include <linux/jiffies.h>
+#include <linux/mutex.h>
 
 MODULE_LICENSE("Dual BSD/GPL");
 
@@ -56,14 +58,21 @@ static struct device *stpbt_dev;
 static UINT8 i_buf[BT_BUFFER_SIZE]; /* Input buffer for read */
 static UINT8 o_buf[BT_BUFFER_SIZE]; /* Output buffer for write */
 
-static struct semaphore wr_mtx, rd_mtx, bt_on_mtx;
+static struct semaphore wr_mtx, rd_mtx;
+static DEFINE_MUTEX(bt_on_lock);
+static struct file *bt_owner;
+static unsigned int bt_open_rst_wait_ms = 2000;
+module_param(bt_open_rst_wait_ms, uint, 0644);
+#define BT_RX_WAKELOCK_HOLD_MS 100U
+#define BT_RX_WAKELOCK_MAX_MS 500U
+static unsigned int bt_rx_wakelock_ms = 30;
+module_param(bt_rx_wakelock_ms, uint, 0644);
 static struct wakeup_source *bt_wakelock;
 static DEFINE_SPINLOCK(bt_wakelock_lock);
 static unsigned int bt_rx_seq;
 /* Wait queue for poll and read */
 static wait_queue_head_t inq;
 static DECLARE_WAIT_QUEUE_HEAD(BT_wq);
-static INT32 flag;
 static INT32 bt_ftrace_flag;
 static bool btonflag = 0;
 UINT32 gBtDbgLevel = BT_LOG_INFO;
@@ -200,6 +209,38 @@ static INT32 ftrace_print(const PINT8 str, ...)
 	}
 #endif
 	return 0;
+}
+
+static void bt_wakelock_hold_locked(unsigned int hold_ms)
+{
+	if (!bt_wakelock)
+		return;
+	if (hold_ms == 0) {
+		__pm_relax(bt_wakelock);
+		return;
+	}
+	__pm_stay_awake(bt_wakelock);
+	__pm_wakeup_event(bt_wakelock, hold_ms);
+}
+
+static void bt_wakelock_pulse(unsigned int hold_ms)
+{
+	unsigned long wl_flags;
+
+	spin_lock_irqsave(&bt_wakelock_lock, wl_flags);
+	if (bt_wakelock)
+		__pm_wakeup_event(bt_wakelock, hold_ms);
+	spin_unlock_irqrestore(&bt_wakelock_lock, wl_flags);
+}
+
+static void bt_wakelock_release(void)
+{
+	unsigned long wl_flags;
+
+	spin_lock_irqsave(&bt_wakelock_lock, wl_flags);
+	if (bt_wakelock)
+		__pm_relax(bt_wakelock);
+	spin_unlock_irqrestore(&bt_wakelock_lock, wl_flags);
 }
 
 static size_t bt_report_hw_error(char *buf, size_t count, loff_t *f_pos)
@@ -349,7 +390,7 @@ static VOID bt_cdev_rst_cb(ENUM_WMTDRV_TYPE_T src,
 			bt_state_notify(OFF);
 #endif
 			BT_LOG_PRT_INFO("Whole chip reset start!\n");
-			rstflag = 1;
+			WRITE_ONCE(rstflag, 1);
 			break;
 
 		case WMTRSTMSG_RESET_END:
@@ -358,9 +399,9 @@ static VOID bt_cdev_rst_cb(ENUM_WMTDRV_TYPE_T src,
 				BT_LOG_PRT_INFO("Whole chip reset end!\n");
 			else
 				BT_LOG_PRT_INFO("Whole chip reset fail!\n");
-			rd_offset = 0;
-			rstflag = 2;
-			flag = 1;
+			WRITE_ONCE(rd_offset, 0);
+			smp_store_release(&rstflag, 2);
+			bt_wakelock_pulse(BT_RX_WAKELOCK_HOLD_MS);
 			wake_up_interruptible(&inq);
 			wake_up(&BT_wq);
 			break;
@@ -392,8 +433,12 @@ static VOID BT_event_cb(VOID)
 	 */
 	spin_lock_irqsave(&bt_wakelock_lock, wl_flags);
 	bt_rx_seq++;
-	if (bt_wakelock)
-		__pm_wakeup_event(bt_wakelock, 100);
+	if (bt_wakelock) {
+		unsigned int hold_ms = min_t(unsigned int, READ_ONCE(bt_rx_wakelock_ms),
+					     BT_RX_WAKELOCK_MAX_MS);
+
+		__pm_wakeup_event(bt_wakelock, max_t(unsigned int, BT_RX_WAKELOCK_HOLD_MS, hold_ms));
+	}
 	spin_unlock_irqrestore(&bt_wakelock_lock, wl_flags);
 
 	if(pm_qos_support) {
@@ -419,7 +464,6 @@ static VOID BT_event_cb(VOID)
 	/*
 	 * Finally, wake up any reader blocked in poll or read
 	 */
-	flag = 1;
 	wake_up_interruptible(&inq);
 	wake_up(&BT_wq);
 	ftrace_print("%s wake_up triggered", __func__);
@@ -428,30 +472,20 @@ static VOID BT_event_cb(VOID)
 unsigned int BT_poll(struct file *filp, poll_table *wait)
 {
 	UINT32 mask = 0;
+	UINT32 rst = READ_ONCE(rstflag);
 
-	//bt_dbg_tp_evt(TP_ACT_POLL, 0, 0, NULL);
-	if ((mtk_wcn_stp_is_rxqueue_empty(BT_TASK_INDX) && rstflag == 0) ||
-	    (rstflag == 1) || (rstflag == 3)) {
-		/*
-		 * BT rx queue is empty, or whole chip reset start, or already sent Hardware Error event
-		 * for whole chip reset end, add to wait queue.
-		 */
+	if ((mtk_wcn_stp_is_rxqueue_empty(BT_TASK_INDX) && rst == 0) ||
+	    (rst == 1) || (rst == 3)) {
 		poll_wait(filp, &inq, wait);
-		/*
-		 * Check if condition changes before poll_wait return, in case of
-		 * wake_up_interruptible is called before add_wait_queue, otherwise,
-		 * do_poll will get into sleep and never be waken up until timeout.
-		 */
-		if (!((mtk_wcn_stp_is_rxqueue_empty(BT_TASK_INDX) && rstflag == 0) ||
-		      (rstflag == 1) || (rstflag == 3)))
-			mask |= POLLIN | POLLRDNORM;	/* Readable */
+		rst = READ_ONCE(rstflag);
+		if (!((mtk_wcn_stp_is_rxqueue_empty(BT_TASK_INDX) && rst == 0) ||
+		      (rst == 1) || (rst == 3)))
+			mask |= POLLIN | POLLRDNORM;
 	} else {
-		/* BT rx queue has valid data, or whole chip reset end, have not sent Hardware Error event yet */
-		mask |= POLLIN | POLLRDNORM;	/* Readable */
+		mask |= POLLIN | POLLRDNORM;
 	}
 
-	/* Do we need condition here? */
-	mask |= POLLOUT | POLLWRNORM;	/* Writable */
+	mask |= POLLOUT | POLLWRNORM;
 	ftrace_print("%s: return mask = 0x%04x", __func__, mask);
 
 	return mask;
@@ -505,6 +539,7 @@ ssize_t send_hci_frame(const PUINT8 buff, size_t count)
 ssize_t BT_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
 	INT32 retval = 0;
+	UINT32 rst;
 	size_t count = iov_iter_count(from);
 
 	ftrace_print("%s get called, count %zu", __func__, count);
@@ -512,8 +547,9 @@ ssize_t BT_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 	BT_LOG_PRT_DBG("count %zd\n", count);
 
-	if (rstflag) {
-		BT_LOG_PRT_ERR("whole chip reset occurs! rstflag=%d\n", rstflag);
+	rst = READ_ONCE(rstflag);
+	if (rst) {
+		BT_LOG_PRT_ERR("whole chip reset occurs! rstflag=%u\n", rst);
 		retval = -EIO;
 		goto OUT;
 	}
@@ -542,14 +578,16 @@ OUT:
 ssize_t BT_write(struct file *filp, const char __user *buf, size_t count, loff_t *f_pos)
 {
 	INT32 retval = 0;
+	UINT32 rst;
 
 	ftrace_print("%s get called, count %zu", __func__, count);
 	down(&wr_mtx);
 
 	BT_LOG_PRT_DBG("count %zd pos %lld\n", count, *f_pos);
 
-	if (rstflag) {
-		BT_LOG_PRT_ERR("whole chip reset occurs! rstflag=%d\n", rstflag);
+	rst = READ_ONCE(rstflag);
+	if (rst) {
+		BT_LOG_PRT_ERR("whole chip reset occurs! rstflag=%u\n", rst);
 		retval = -EIO;
 		goto OUT;
 	}
@@ -578,117 +616,112 @@ OUT:
 ssize_t BT_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos)
 {
 	INT32 retval = 0;
+	UINT32 rst;
 
 	if (g_bt_trace_pt)
 		bt_dbg_tp_evt(TP_ACT_RD_IN, 0, count, NULL);
 	ftrace_print("%s get called, count %zu", __func__, count);
-	down(&rd_mtx);
+	if (down_interruptible(&rd_mtx))
+		return -ERESTARTSYS;
 
 	BT_LOG_PRT_DBG("count %zd pos %lld\n", count, *f_pos);
-
-	if (rstflag) {
-		while (rstflag != 2) {
-			/*
-			 * If nonblocking mode, return directly.
-			 * O_NONBLOCK is specified during open()
-			 */
-			if (filp->f_flags & O_NONBLOCK) {
-				BT_LOG_PRT_ERR("Non-blocking read, whole chip reset occurs! rstflag=%d\n", rstflag);
-				retval = -EAGAIN;
-				goto OUT;
-			}
-
-			wait_event(BT_wq, flag != 0);
-			flag = 0;
-		}
-		/*
-		 * Reset end, send Hardware Error event to stack only once.
-		 * To avoid high frequency read from stack before process is killed, set rstflag to 3
-		 * to block poll and read after Hardware Error event is sent.
-		 */
-		retval = bt_report_hw_error(i_buf, count, &rd_offset);
-		if (rd_offset == sizeof(HCI_EVT_HW_ERROR)) {
-			rd_offset = 0;
-			rstflag = 3;
-		}
-
-		if (copy_to_user(buf, i_buf, retval)) {
-			retval = -EFAULT;
-			if (rstflag == 3)
-				rstflag = 2;
-		}
-
-		goto OUT;
-	}
 
 	if (count > BT_BUFFER_SIZE) {
 		BT_LOG_PRT_DBG("Shorten read count from %zd to %d\n", count, BT_BUFFER_SIZE);
 		count = BT_BUFFER_SIZE;
 	}
 
-	do {
+	for (;;) {
+		rst = smp_load_acquire(&rstflag);
+		if (rst == 2) {
+			loff_t off = READ_ONCE(rd_offset);
+			loff_t prev_off;
+
+			if (off < 0 || (size_t)off >= sizeof(HCI_EVT_HW_ERROR))
+				off = 0;
+			prev_off = off;
+			retval = bt_report_hw_error(i_buf, count, &off);
+			if (copy_to_user(buf, i_buf, retval)) {
+				WRITE_ONCE(rd_offset, prev_off);
+				retval = -EFAULT;
+			} else if ((size_t)off >= sizeof(HCI_EVT_HW_ERROR)) {
+				WRITE_ONCE(rd_offset, 0);
+				WRITE_ONCE(rstflag, 3);
+			} else {
+				WRITE_ONCE(rd_offset, off);
+			}
+			goto OUT;
+		}
+		if (rst != 0) {
+			if (filp->f_flags & O_NONBLOCK) {
+				BT_LOG_PRT_ERR("Non-blocking read, whole chip reset occurs! rstflag=%u\n", rst);
+				retval = -EAGAIN;
+				goto OUT;
+			}
+			if (wait_event_interruptible(BT_wq, READ_ONCE(rstflag) == 2 || !READ_ONCE(btonflag))) {
+				retval = -ERESTARTSYS;
+				goto OUT;
+			}
+			if (!READ_ONCE(btonflag) && READ_ONCE(rstflag) != 2) {
+				retval = -EIO;
+				goto OUT;
+			}
+			continue;
+		}
+
 		retval = mtk_wcn_stp_receive_data(i_buf, count, BT_TASK_INDX);
 		if (retval < 0) {
 			BT_LOG_PRT_ERR("mtk_wcn_stp_receive_data fail, retval %d\n", retval);
 			goto OUT;
-		} else if (retval == 0) {	/* Got nothing, wait for STP's signal */
-			/*
-			 * If nonblocking mode, return directly.
-			 * O_NONBLOCK is specified during open()
-			 */
-			if (filp->f_flags & O_NONBLOCK) {
-				BT_LOG_PRT_ERR("Non-blocking read, no data is available!\n");
-				retval = -EAGAIN;
-				goto OUT;
-			}
-
-			wait_event(BT_wq, flag != 0);
-			flag = 0;
-		} else {	/* Got something from STP driver */
-			// for bt_dbg user trx function
-			if (g_bt_dbg_st.trx_enable) {
+		}
+		if (retval > 0) {
+			if (g_bt_dbg_st.trx_enable)
 				g_bt_dbg_st.trx_cb(i_buf, retval);
-			}
-			//BT_LOG_PRT_DBG("Read bytes %d\n", retval);
 			if (g_bt_trace_pt)
 				bt_dbg_tp_evt(TP_ACT_RD_OUT, 0, retval, i_buf);
 			BT_LOG_PRT_DBG_RAW(i_buf, retval, "%s: len[%d], RX: ", __func__, retval);
-			break;
-		}
-	} while (!mtk_wcn_stp_is_rxqueue_empty(BT_TASK_INDX) && rstflag == 0);
+			if (copy_to_user(buf, i_buf, retval)) {
+				retval = -EFAULT;
+				goto OUT;
+			}
+			if (READ_ONCE(rstflag) == 0) {
+				unsigned long wl_flags;
+				unsigned int seq;
 
-	if (retval == 0) {
-		if (rstflag != 2) {	/* Should never happen */
-			// WARN(1, "Blocking read is waken up with no data but rstflag=%d\n", rstflag);
-			BT_LOG_PRT_WARN("Blocking read is waken up with no data but rstflag = %d\n", rstflag);
+				spin_lock_irqsave(&bt_wakelock_lock, wl_flags);
+				seq = bt_rx_seq;
+				spin_unlock_irqrestore(&bt_wakelock_lock, wl_flags);
+
+				if (mtk_wcn_stp_is_rxqueue_empty(BT_TASK_INDX)) {
+					unsigned int hold_ms = min_t(unsigned int,
+								     READ_ONCE(bt_rx_wakelock_ms),
+								     BT_RX_WAKELOCK_MAX_MS);
+
+					spin_lock_irqsave(&bt_wakelock_lock, wl_flags);
+					if (bt_rx_seq == seq && READ_ONCE(rstflag) == 0)
+						bt_wakelock_hold_locked(hold_ms);
+					spin_unlock_irqrestore(&bt_wakelock_lock, wl_flags);
+				}
+			}
+			goto OUT;
+		}
+
+		if (filp->f_flags & O_NONBLOCK) {
+			BT_LOG_PRT_ERR("Non-blocking read, no data is available!\n");
+			retval = -EAGAIN;
+			goto OUT;
+		}
+		if (wait_event_interruptible(BT_wq,
+					     !mtk_wcn_stp_is_rxqueue_empty(BT_TASK_INDX) ||
+					     READ_ONCE(rstflag) != 0 ||
+					     !READ_ONCE(btonflag))) {
+			retval = -ERESTARTSYS;
+			goto OUT;
+		}
+		if (!READ_ONCE(btonflag) && READ_ONCE(rstflag) == 0 &&
+		    mtk_wcn_stp_is_rxqueue_empty(BT_TASK_INDX)) {
 			retval = -EIO;
 			goto OUT;
-		} else {	/* Reset end, send Hardware Error event only once */
-			retval = bt_report_hw_error(i_buf, count, &rd_offset);
-			if (rd_offset == sizeof(HCI_EVT_HW_ERROR)) {
-				rd_offset = 0;
-				rstflag = 3;
-			}
-		}
-	}
-
-	if (copy_to_user(buf, i_buf, retval)) {
-		retval = -EFAULT;
-		if (rstflag == 3)
-			rstflag = 2;
-	} else if (retval > 0 && rstflag == 0) {
-		unsigned long wl_flags;
-		unsigned int seq;
-
-		spin_lock_irqsave(&bt_wakelock_lock, wl_flags);
-		seq = bt_rx_seq;
-		spin_unlock_irqrestore(&bt_wakelock_lock, wl_flags);
-
-		if (mtk_wcn_stp_is_rxqueue_empty(BT_TASK_INDX)) {
-			spin_lock_irqsave(&bt_wakelock_lock, wl_flags);
-			if (bt_rx_seq == seq && rstflag == 0 && bt_wakelock)
-				__pm_relax(bt_wakelock);
-			spin_unlock_irqrestore(&bt_wakelock_lock, wl_flags);
 		}
 	}
 
@@ -795,81 +828,108 @@ static void pm_qos_release(struct work_struct *pwork)
 
 static int BT_open(struct inode *inode, struct file *file)
 {
-	down(&bt_on_mtx);
+	unsigned long start_jiffies = jiffies;
+	unsigned long deadline = start_jiffies + msecs_to_jiffies(READ_ONCE(bt_open_rst_wait_ms));
+	bool waited = false;
 
-	if(btonflag) {
-		BT_LOG_PRT_WARN("BT already on!\n");
-		up(&bt_on_mtx);
-		return -EIO;
-	}
-
-	if (g_bt_trace_pt)
-		bt_dbg_tp_evt(TP_ACT_PWR_ON, 0, 0, NULL);
 	BT_LOG_PRT_INFO("major %d minor %d (pid %d)\n", imajor(inode), iminor(inode), current->pid);
 
-	/* Turn on BT */
-	if (mtk_wcn_wmt_func_on(WMTDRV_TYPE_BT) == MTK_WCN_BOOL_FALSE) {
-		BT_LOG_PRT_WARN("WMT turn on BT fail!\n");
-		up(&bt_on_mtx);
-		return -EIO;
-	}
+	for (;;) {
+		long left = (long)(deadline - jiffies);
+		int wret;
 
+		if (mtk_wcn_wmt_rst_busy() == MTK_WCN_BOOL_TRUE) {
+			if (!waited && left > 0) {
+				BT_LOG_PRT_INFO("waiting up to %u ms for WMT reset completion\n",
+						jiffies_to_msecs((unsigned long)left));
+				waited = true;
+			}
+			wret = mtk_wcn_wmt_wait_rst_done(left > 0 ? jiffies_to_msecs((unsigned long)left) : 0);
+			if (wret == -EINTR)
+				return -EINTR;
+		}
+		if (mutex_lock_killable(&bt_on_lock))
+			return -EINTR;
+		if (btonflag) {
+			BT_LOG_PRT_WARN("BT already on!\n");
+			mutex_unlock(&bt_on_lock);
+			return -EIO;
+		}
+		if (mtk_wcn_wmt_rst_busy() == MTK_WCN_BOOL_FALSE) {
+			bool reset_seen = false;
+
+			if (g_bt_trace_pt)
+				bt_dbg_tp_evt(TP_ACT_PWR_ON, 0, 0, NULL);
+			WRITE_ONCE(rd_offset, 0);
+			WRITE_ONCE(rstflag, 0);
+			mtk_wcn_wmt_msgcb_reg(WMTDRV_TYPE_BT, bt_cdev_rst_cb);
+			if (mtk_wcn_wmt_func_on(WMTDRV_TYPE_BT) == MTK_WCN_BOOL_TRUE) {
+				reset_seen = (READ_ONCE(rstflag) != 0);
+				if (mtk_wcn_stp_is_ready() == MTK_WCN_BOOL_TRUE && !reset_seen)
+					break;
+				BT_LOG_PRT_ERR("STP not ready or reset during BT open (rstflag=%u)\n",
+					       READ_ONCE(rstflag));
+				mtk_wcn_wmt_func_off(WMTDRV_TYPE_BT);
+			} else {
+				reset_seen = (READ_ONCE(rstflag) != 0);
+				BT_LOG_PRT_WARN("WMT turn on BT fail!\n");
+			}
+			mtk_wcn_wmt_msgcb_unreg(WMTDRV_TYPE_BT);
+			if (!reset_seen && mtk_wcn_wmt_rst_busy() == MTK_WCN_BOOL_FALSE) {
+				mutex_unlock(&bt_on_lock);
+				return -EIO;
+			}
+		}
+		mutex_unlock(&bt_on_lock);
+		if (time_after_eq(jiffies, deadline)) {
+			BT_LOG_PRT_WARN("BT open timed out waiting for WMT reset (%u ms)\n",
+					jiffies_to_msecs(jiffies - start_jiffies));
+			return -EIO;
+		}
+	}
+	if (waited)
+		BT_LOG_PRT_INFO("WMT reset wait completed in %u ms\n",
+				jiffies_to_msecs(jiffies - start_jiffies));
 	BT_LOG_PRT_INFO("WMT turn on BT OK!\n");
-
-	up(&bt_on_mtx);
-
-	if (mtk_wcn_stp_is_ready() == MTK_WCN_BOOL_FALSE) {
-
-		BT_LOG_PRT_ERR("STP is not ready!\n");
-		mtk_wcn_wmt_func_off(WMTDRV_TYPE_BT);
-		return -EIO;
-	}
-
 	mtk_wcn_stp_set_bluez(0);
-
 	BT_LOG_PRT_INFO("Now it's in MTK Bluetooth Mode\n");
 	BT_LOG_PRT_INFO("STP is ready!\n");
-
 	BT_LOG_PRT_DBG("Register BT event callback!\n");
 	mtk_wcn_stp_register_event_cb(BT_TASK_INDX, BT_event_cb);
-
-	BT_LOG_PRT_DBG("Register BT reset callback!\n");
-	mtk_wcn_wmt_msgcb_reg(WMTDRV_TYPE_BT, bt_cdev_rst_cb);
-
-	rstflag = 0;
 	bt_ftrace_flag = 1;
-	btonflag = 1;
-
-	sema_init(&wr_mtx, 1);
-	sema_init(&rd_mtx, 1);
-
+	WRITE_ONCE(btonflag, 1);
+	bt_owner = file;
 #ifdef CONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH
 	bt_state_notify(ON);
 #endif
 	bt_dev_dbg_set_state(TRUE);
-
-	if(pm_qos_support) {
+	if (pm_qos_support) {
 		down(&qos_ctrl.sem);
 		cpu_latency_qos_update_request(&qos_req, PM_QOS_DEFAULT_VALUE);
-
 		qos_ctrl.is_hold = FALSE;
 		qos_ctrl.task = create_singlethread_workqueue("pm_qos_task");
-		if (!qos_ctrl.task){
+		if (qos_ctrl.task)
+			INIT_DELAYED_WORK(&qos_ctrl.work, pm_qos_release);
+		else
 			BT_LOG_PRT_ERR("fail to create pm_qos_task");
-			return -EIO;
-		}
-		INIT_DELAYED_WORK(&qos_ctrl.work, pm_qos_release);
 		up(&qos_ctrl.sem);
 	}
-
 	bt_pm_notify_register();
 	bthost_debug_init();
+	mutex_unlock(&bt_on_lock);
 
 	return 0;
 }
 
 static int BT_close(struct inode *inode, struct file *file)
 {
+	int ret = 0;
+
+	mutex_lock(&bt_on_lock);
+	if (bt_owner != file) {
+		mutex_unlock(&bt_on_lock);
+		return 0;
+	}
 	BT_LOG_PRT_INFO("major %d minor %d (pid %d)\n", imajor(inode), iminor(inode), current->pid);
 	if (g_bt_trace_pt)
 		bt_dbg_tp_evt(TP_ACT_PWR_OFF, 0, 0, NULL);
@@ -881,16 +941,22 @@ static int BT_close(struct inode *inode, struct file *file)
 	bt_state_notify(OFF);
 #endif
 
-	rstflag = 0;
-	bt_ftrace_flag = 0;
-	btonflag = 0;
-
 	mtk_wcn_wmt_msgcb_unreg(WMTDRV_TYPE_BT);
 	mtk_wcn_stp_register_event_cb(BT_TASK_INDX, NULL);
 
-	if(pm_qos_support) {
+	bt_wakelock_release();
+
+	WRITE_ONCE(rd_offset, 0);
+	WRITE_ONCE(rstflag, 0);
+	bt_ftrace_flag = 0;
+	WRITE_ONCE(btonflag, 0);
+	bt_owner = NULL;
+	wake_up_interruptible(&inq);
+	wake_up(&BT_wq);
+
+	if (pm_qos_support) {
 		down(&qos_ctrl.sem);
-		if(qos_ctrl.task != NULL) {
+		if (qos_ctrl.task != NULL) {
 			BT_LOG_PRT_INFO("[qos] cancel delayed work\n");
 			cancel_delayed_work(&qos_ctrl.work);
 			flush_workqueue(qos_ctrl.task);
@@ -905,11 +971,13 @@ static int BT_close(struct inode *inode, struct file *file)
 
 	if (mtk_wcn_wmt_func_off(WMTDRV_TYPE_BT) == MTK_WCN_BOOL_FALSE) {
 		BT_LOG_PRT_ERR("WMT turn off BT fail!\n");
-		return -EIO;	/* Mostly, native program will not check this return value. */
+		ret = -EIO;
+	} else {
+		BT_LOG_PRT_INFO("WMT turn off BT OK!\n");
 	}
 
-	BT_LOG_PRT_INFO("WMT turn off BT OK!\n");
-	return 0;
+	mutex_unlock(&bt_on_lock);
+	return ret;
 }
 
 const struct file_operations BT_fops = {
@@ -970,7 +1038,8 @@ static int BT_init(void)
 #endif
 	bt_dev_dbg_init();
 
-	sema_init(&bt_on_mtx, 1);
+	sema_init(&wr_mtx, 1);
+	sema_init(&rd_mtx, 1);
 
 	pm_qos_set_feature();
 	if(pm_qos_support) {

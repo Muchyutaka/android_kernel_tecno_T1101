@@ -12,7 +12,7 @@ SOURCE = 'mindone/modules/ois_mindone/ois_mindone.c'
 OVERLAY_DTS = 'mindone/dts/mindone-overlay.dtso'
 LOAD = 'mindone/vendor_dlkm.modules.load'
 HARNESS = Path(__file__).resolve().parent / CHECK
-CASES = ('probe-remove', 'write-allowlist', 'boot-and-park', 'chip-id-and-cancel', 'reg26-params')
+CASES = ('probe-remove', 'write-allowlist', 'boot-and-park', 'chip-id-and-cancel', 'reg26-params', 'slow-boot')
 MUTANTS = (
     ('allowlist-bypass',
      'if (reg != OIS_REG_ENABLE && reg != OIS_REG_MODE)\n\t\treturn -EACCES;',
@@ -32,6 +32,12 @@ MUTANTS = (
     ('write-reg26-when-neg1',
      'if (want_26 >= 0) {',
      'if (want_26 >= -1) {'),
+    ('short-boot-retries',
+     '#define OIS_BOOT_RETRIES\t20',
+     '#define OIS_BOOT_RETRIES\t6'),
+    ('short-boot-delay',
+     'static unsigned int boot_delay_ms = 550;',
+     'static unsigned int boot_delay_ms = 350;'),
 )
 FLAGS = ['cc', '-std=gnu11', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
          '-Wno-unused-variable', '-Wno-sign-compare', '-Wno-missing-field-initializers',

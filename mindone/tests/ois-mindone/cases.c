@@ -13,7 +13,7 @@ static void drop_power_cb(void)
 static void reset_params(void)
 {
 	default_mode = OIS_MODE_OIS;
-	boot_delay_ms = 350;
+	boot_delay_ms = 550;
 	reg26_off = -1;
 	reg26_center = -1;
 	reg26_ois = -1;
@@ -98,19 +98,19 @@ static void case_boot_and_park(void)
 	char buf[512];
 
 	assert(ois_power_event(&ois->nb, IMGSENSOR_POWER_ON, &ev0) == NOTIFY_OK);
-	assert(ois->boot_work.scheduled == 1 && ois->boot_work.delay == 350);
+	assert(ois->boot_work.scheduled == 1 && ois->boot_work.delay == 550);
 	assert(ois_power_event(&ois->nb, IMGSENSOR_POWER_OFF, &ev0) == NOTIFY_OK);
 	assert(ois->boot_work.scheduled == 0);
 	assert(sim.log_count == 0);
 
 	sim.nack_reads_left = 3;
 	assert(ois_power_event(&ois->nb, IMGSENSOR_POWER_ON, &ev1) == NOTIFY_OK);
-	stub_now_ms += 350;
+	stub_now_ms += 550;
 	ois_boot_work(&ois->boot_work.work);
 	assert(ois->ready);
 	assert(ois->chip_id == 0x5a30);
 	assert(ois->active_mode == OIS_MODE_OIS);
-	assert(ois->boot_ms == 350 + 3 * 30);
+	assert(ois->boot_ms == 550 + 3 * 30);
 	assert(sim.regs[0x0a] == 0x0001);
 	assert(sim.regs[0x26] == 0x0002);
 	for (int i = 0; i < sim.log_count; i++)
@@ -188,6 +188,27 @@ static void case_reg26_params(void)
 	stub_free_all();
 }
 
+static void case_slow_boot(void)
+{
+	struct i2c_adapter adap;
+	struct i2c_client client;
+	struct ois_mindone *ois;
+	struct imgsensor_power_event ev = { .sensor_idx = 0 };
+
+	assert(boot_delay_ms == 550);
+	ois = setup_client(&adap, &client);
+
+	sim.nack_reads_left = 10;
+	assert(ois_power_event(&ois->nb, IMGSENSOR_POWER_ON, &ev) == NOTIFY_OK);
+	assert(ois->boot_work.scheduled == 1 && ois->boot_work.delay == 550);
+	stub_now_ms += 550;
+	ois_boot_work(&ois->boot_work.work);
+	assert(ois->ready);
+	assert(ois->chip_id == 0x5a30);
+	assert(ois->boot_ms == 550 + 10 * 30);
+	stub_free_all();
+}
+
 int main(int argc, char **argv)
 {
 	assert(argc == 2);
@@ -201,6 +222,8 @@ int main(int argc, char **argv)
 		case_chip_id_and_cancel();
 	else if (!strcmp(argv[1], "reg26-params"))
 		case_reg26_params();
+	else if (!strcmp(argv[1], "slow-boot"))
+		case_slow_boot();
 	else
 		return 2;
 	printf("PASS %s\n", argv[1]);

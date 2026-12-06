@@ -620,30 +620,35 @@ int disable_hw_ovp(struct mtk_charger *info, int en)
 	struct regmap *regmap;
 
 	pmic_node = of_parse_phandle(info->pdev->dev.of_node, "pmic", 0);
-	if (!pmic_node) {
-		chr_err("get pmic_node fail\n");
-		return -1;
+	if (!pmic_node)
+		return -EOPNOTSUPP;
+
+	if (!of_device_is_compatible(pmic_node, "mediatek,mt6357")) {
+		of_node_put(pmic_node);
+		return -EOPNOTSUPP;
 	}
 
 	pmic_pdev = of_find_device_by_node(pmic_node);
+	of_node_put(pmic_node);
 	if (!pmic_pdev) {
 		chr_err("get pmic_pdev fail\n");
 		return -1;
 	}
-	chip = dev_get_drvdata(&(pmic_pdev->dev));
+	chip = dev_get_drvdata(&pmic_pdev->dev);
 
-	if (!chip) {
+	if (!chip || !chip->regmap) {
 		chr_err("get chip fail\n");
+		put_device(&pmic_pdev->dev);
 		return -1;
 	}
 
 	regmap = chip->regmap;
-
 	pmic_set_register_value(regmap,
 		PMIC_RG_VCDT_HV_EN_ADDR,
-		PMIC_RG_VCDT_HV_EN_SHIFT,
 		PMIC_RG_VCDT_HV_EN_MASK,
+		PMIC_RG_VCDT_HV_EN_SHIFT,
 		en);
+	put_device(&pmic_pdev->dev);
 
 	return 0;
 }

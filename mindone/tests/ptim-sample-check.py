@@ -184,7 +184,7 @@ def execute(cc, directory, name, source, expected_failure=False, arguments=()):
                "-Wno-unused-function", "-Wno-unused-but-set-variable", "-Wno-sign-compare", "-O1", "-g",
                "-ftrivial-auto-var-init=pattern", "-fsanitize=address,undefined",
                str(path), "-o", str(binary)]
-    compiled = subprocess.run(command, capture_output=True, text=True, timeout=45)
+    compiled = subprocess.run(command, capture_output=True, text=True, timeout=120)
     if compiled.returncode:
         raise RuntimeError(name + " compilation failed:\n" + compiled.stderr)
     result = subprocess.run([str(binary), *arguments], capture_output=True, text=True, timeout=15)

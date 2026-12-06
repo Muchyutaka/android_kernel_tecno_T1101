@@ -23,6 +23,7 @@
 #include <linux/workqueue.h>
 #include <linux/spinlock.h>
 #include <linux/atomic.h>
+#include <linux/moduleparam.h>
 
 #include <net/sock.h>
 #include <net/netlink.h>
@@ -98,6 +99,10 @@ static INT32 num_bind_process;
 static pid_t bind_pid[MAX_BIND_PROCESS];
 static P_WCN_CORE_DUMP_T g_core_dump;
 static P_STP_DBG_CPUPCR_T g_stp_dbg_cpupcr;
+static unsigned int stp_coredump_timeout_ms = STP_CORE_DUMP_TIMEOUT_DEFAULT_MS;
+module_param(stp_coredump_timeout_ms, uint, 0644);
+static unsigned int stp_emi_dump_timeout_ms = STP_EMI_DUMP_TIMEOUT_DEFAULT_MS;
+module_param(stp_emi_dump_timeout_ms, uint, 0644);
 
 static VOID stp_dbg_core_dump_timeout_handler(timer_handler_arg arg);
 static VOID stp_dbg_dump_emi_timeout_handler(timer_handler_arg arg);
@@ -234,8 +239,8 @@ static _osal_inline_ INT32 stp_dbg_core_dump_deinit(P_WCN_CORE_DUMP_T dmp)
 			dmp->p_head = NULL;
 		}
 		osal_sleepable_lock_deinit(&dmp->dmp_lock);
-		osal_timer_stop(&dmp->dmp_timer);
-		osal_timer_stop(&dmp->dmp_emi_timer);
+		osal_timer_stop_sync(&dmp->dmp_timer);
+		osal_timer_stop_sync(&dmp->dmp_emi_timer);
 		osal_free(dmp);
 		dmp = NULL;
 	}
@@ -487,7 +492,8 @@ static _osal_inline_ INT32 stp_dbg_core_dump_reset(P_WCN_CORE_DUMP_T dmp, UINT32
 	osal_memset(dmp->info, 0, STP_CORE_DUMP_INFO_SZ + 1);
 
 	stp_dbg_core_dump_deinit(dmp);
-	g_core_dump = stp_dbg_core_dump_init(STP_CORE_DUMP_TIMEOUT);
+	g_core_dump = stp_dbg_core_dump_init(
+		stp_dbg_get_coredump_timeout_ms() ?: STP_DUMP_TIMEOUT_MIN_MS);
 
 	return 0;
 }
@@ -529,7 +535,8 @@ INT32 stp_dbg_core_dump_flush(INT32 rst, MTK_WCN_BOOL coredump_is_timeout)
 	/* reset */
 	g_core_dump->count = 0;
 	stp_dbg_compressor_deinit(g_core_dump->compressor);
-	stp_dbg_core_dump_reset(g_core_dump, STP_CORE_DUMP_TIMEOUT);
+	stp_dbg_core_dump_reset(g_core_dump,
+		stp_dbg_get_coredump_timeout_ms() ?: STP_DUMP_TIMEOUT_MIN_MS);
 
 	return 0;
 }
@@ -551,8 +558,8 @@ static _osal_inline_ INT32 stp_dbg_core_dump_nl(P_WCN_CORE_DUMP_T dmp, PUINT8 bu
 
 	switch (dmp->sm) {
 	case CORE_DUMP_INIT:
-		STP_DBG_PR_WARN("CONSYS coredump start, please wait up to %d minutes.\n",
-				STP_CORE_DUMP_TIMEOUT/60000);
+		STP_DBG_PR_WARN("CONSYS coredump start, please wait up to %u ms.\n",
+				stp_dbg_get_coredump_timeout_ms());
 		stp_dbg_core_dump_header_init(dmp);
 		/* check end srting */
 		ret = stp_dbg_core_dump_check_end(buf, len);
@@ -1586,7 +1593,7 @@ VOID stp_dbg_nl_deinit(VOID)
 {
 	int i;
 
-	num_bind_process = 0;
+	WRITE_ONCE(num_bind_process, 0);
 	for (i = 0; i < MAX_BIND_PROCESS; i++)
 		bind_pid[i] = 0;
 	genl_unregister_family(&stp_dbg_gnl_family);
@@ -1615,7 +1622,7 @@ static INT32 stp_dbg_nl_bind(struct sk_buff *skb, struct genl_info *info)
 	for (i = 0; i < MAX_BIND_PROCESS; i++) {
 		if (bind_pid[i] == 0) {
 			bind_pid[i] = info->snd_portid;
-			num_bind_process++;
+			WRITE_ONCE(num_bind_process, num_bind_process + 1);
 			STP_DBG_PR_INFO("%s():-> pid  = %d\n", __func__, info->snd_portid);
 			break;
 		}
@@ -1647,12 +1654,14 @@ INT32 stp_dbg_nl_send(PINT8 aucMsg, UINT8 cmd, INT32 len)
 	INT32 i, j;
 	INT32 ret = 0;
 	INT32 killed_num = 0;
+	INT32 bound = READ_ONCE(num_bind_process);
 
-	if (num_bind_process == 0) {
-		/* no listening process */
+	if (bound <= 0) {
 		STP_DBG_PR_ERR("%s(): the process is not invoked\n", __func__);
 		return 0;
 	}
+	if (bound > MAX_BIND_PROCESS)
+		bound = MAX_BIND_PROCESS;
 
 	ret = stp_dbg_core_dump_nl(g_core_dump, aucMsg, len);
 	if (ret < 0)
@@ -1661,7 +1670,7 @@ INT32 stp_dbg_nl_send(PINT8 aucMsg, UINT8 cmd, INT32 len)
 		return ret;
 
 	ret = -1;
-	for (i = 0; i < num_bind_process; i++) {
+	for (i = 0; i < bound; i++) {
 		if (bind_pid[i] == 0) {
 			killed_num++;
 			continue;
@@ -1720,7 +1729,7 @@ INT32 stp_dbg_nl_send(PINT8 aucMsg, UINT8 cmd, INT32 len)
 				}
 			}
 		}
-		num_bind_process -= killed_num;
+		WRITE_ONCE(num_bind_process, num_bind_process - killed_num);
 		osal_unlock_sleepable_lock(&g_dbg_nl_lock);
 	}
 
@@ -2523,7 +2532,8 @@ MTKSTP_DBG_T *stp_dbg_init(PVOID btm_half)
 	else
 		stp_dbg->btm = NULL;
 
-	g_core_dump = stp_dbg_core_dump_init(STP_CORE_DUMP_TIMEOUT);
+	g_core_dump = stp_dbg_core_dump_init(
+		stp_dbg_get_coredump_timeout_ms() ?: STP_DUMP_TIMEOUT_MIN_MS);
 	if (!g_core_dump) {
 		STP_DBG_PR_ERR("-ENOMEM wcn_coer_dump_init fail!");
 		goto ERR_EXIT2;
@@ -2561,36 +2571,89 @@ INT32 stp_dbg_deinit(MTKSTP_DBG_T *stp_dbg)
 	return 0;
 }
 
+UINT32 stp_dbg_get_coredump_timeout_ms(VOID)
+{
+	UINT32 val = READ_ONCE(stp_coredump_timeout_ms);
+
+	if (val == 0)
+		return 0;
+	if (val < STP_DUMP_TIMEOUT_MIN_MS)
+		return STP_DUMP_TIMEOUT_MIN_MS;
+	if (val > STP_CORE_DUMP_TIMEOUT)
+		return STP_CORE_DUMP_TIMEOUT;
+	return val;
+}
+
+UINT32 stp_dbg_get_emi_dump_timeout_ms(VOID)
+{
+	UINT32 val = READ_ONCE(stp_emi_dump_timeout_ms);
+
+	if (val == 0)
+		return 0;
+	if (val < STP_DUMP_TIMEOUT_MIN_MS)
+		return STP_DUMP_TIMEOUT_MIN_MS;
+	if (val > STP_EMI_DUMP_TIMEOUT)
+		return STP_EMI_DUMP_TIMEOUT;
+	return val;
+}
+
 INT32 stp_dbg_start_coredump_timer(VOID)
 {
+	UINT32 timeout_ms;
+
 	if (!g_core_dump) {
 		STP_DBG_PR_ERR("invalid pointer!\n");
 		return -1;
 	}
 
-	return osal_timer_modify(&g_core_dump->dmp_timer, STP_CORE_DUMP_TIMEOUT);
+	timeout_ms = stp_dbg_get_coredump_timeout_ms();
+	if (timeout_ms == 0)
+		return 0;
+
+	stp_dbg_set_coredump_timer_state(CORE_DUMP_INIT);
+	return osal_timer_modify(&g_core_dump->dmp_timer, timeout_ms);
+}
+
+INT32 stp_dbg_stop_coredump_timer(VOID)
+{
+	if (!g_core_dump)
+		return -1;
+
+	return osal_timer_stop_sync(&g_core_dump->dmp_timer);
 }
 
 INT32 stp_dbg_start_emi_dump(VOID)
 {
 	INT32 ret = 0;
+	UINT32 timeout_ms;
+	INT32 listeners;
 
 	if (!g_core_dump) {
 		STP_DBG_PR_ERR("invalid pointer!\n");
 		return -1;
 	}
 
+	timeout_ms = stp_dbg_get_emi_dump_timeout_ms();
+	listeners = READ_ONCE(num_bind_process);
+	if (timeout_ms == 0 || listeners <= 0) {
+		STP_DBG_PR_INFO("skip emi dump wait (timeout_ms=%u, listeners=%d)\n",
+				timeout_ms, listeners);
+		mtk_wcn_stp_emi_dump_flag_ctrl(1);
+		return -1;
+	}
+
 	if (mtk_wcn_wlan_emi_mpu_set_protection)
 		(*mtk_wcn_wlan_emi_mpu_set_protection)(false);
-	/* Disable MCIF EMI protection */
 	mtk_wcn_wmt_set_mcif_mpu_protection(false);
 	stp_dbg_set_coredump_timer_state(CORE_DUMP_DOING);
-	osal_timer_modify(&g_core_dump->dmp_emi_timer, STP_EMI_DUMP_TIMEOUT);
 	ret = stp_dbg_nl_send_data(EMICOREDUMP_CMD, sizeof(EMICOREDUMP_CMD));
-	if (ret)
+	if (ret || READ_ONCE(num_bind_process) <= 0) {
 		stp_dbg_stop_emi_dump();
+		return -1;
+	}
+	osal_timer_modify(&g_core_dump->dmp_emi_timer, timeout_ms);
 
-	return ret ? -1 : 0;
+	return 0;
 }
 
 INT32 stp_dbg_stop_emi_dump(VOID)
@@ -2606,11 +2669,10 @@ INT32 stp_dbg_stop_emi_dump(VOID)
 	}
 
 	mtk_wcn_stp_emi_dump_flag_ctrl(1);
-	/* Enable MCIF EMI protection */
 	mtk_wcn_wmt_set_mcif_mpu_protection(true);
 	if (mtk_wcn_wlan_emi_mpu_set_protection)
 		(*mtk_wcn_wlan_emi_mpu_set_protection)(true);
-	osal_timer_stop(&g_core_dump->dmp_emi_timer);
+	osal_timer_stop_sync(&g_core_dump->dmp_emi_timer);
 	return 0;
 }
 

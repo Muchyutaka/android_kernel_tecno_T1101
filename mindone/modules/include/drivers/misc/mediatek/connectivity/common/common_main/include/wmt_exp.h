@@ -446,6 +446,8 @@ extern MTK_WCN_BOOL mtk_wmt_gps_l5_suspend_ctrl(MTK_WCN_BOOL suspend);
 
 extern INT32 mtk_wcn_wmt_mpu_lock_aquire(VOID);
 extern VOID mtk_wcn_wmt_mpu_lock_release(VOID);
+extern MTK_WCN_BOOL mtk_wcn_wmt_rst_busy(VOID);
+extern INT32 mtk_wcn_wmt_wait_rst_done(UINT32 timeout_ms);
 
 /*******************************************************************************
 *                              F U N C T I O N S

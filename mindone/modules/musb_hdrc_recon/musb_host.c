@@ -20,7 +20,7 @@
 #include "musb_qmu.h"
 #include "musb_trace.h"
 
-int musb_urb_dequeue_udelay = 300;
+int musb_urb_dequeue_udelay;
 module_param(musb_urb_dequeue_udelay, int, 0644);
 
 /* MUSB HOST status 22-mar-2006
@@ -460,6 +460,7 @@ static void musb_ep_set_qh(struct musb_hw_ep *ep, int is_in, struct musb_qh *qh)
 		ep->in_qh = qh;
 	if (is_in == 0 || ep->is_shared_fifo)
 		ep->out_qh = qh;
+	musb_isoc_qos_sync(ep->musb);
 }
 
 #if IS_ENABLED(CONFIG_MTK_MUSB_QMU_SUPPORT)
@@ -739,10 +740,8 @@ static void musb_advance_schedule
 	musb_giveback(musb, urb, status);
 
 	/* QH might be freed after giveback, check again */
-	if ((is_in && !hw_ep->in_qh)
-			|| (!is_in && !hw_ep->out_qh)
-	   ) {
-		DBG(0, "QH already freed\n");
+	if (musb_ep_get_qh(hw_ep, is_in) != qh) {
+		DBG(1, "QH already freed\n");
 		return;
 	}
 	if (ready)
@@ -1850,7 +1849,7 @@ void musb_host_tx(struct musb *musb, u8 epnum)
 		return;
 #endif
 	if (unlikely(!qh)) {
-		DBG(0, "hw_ep:%d, QH NULL\n", epnum);
+		DBG(1, "hw_ep:%d, QH NULL\n", epnum);
 		return;
 	}
 
@@ -2174,7 +2173,7 @@ void musb_host_rx(struct musb *musb, u8 epnum)
 		return;
 #endif
 	if (unlikely(!qh)) {
-		DBG(0, "hw_ep:%d, QH NULL\n", epnum);
+		DBG(1, "hw_ep:%d, QH NULL\n", epnum);
 		return;
 	}
 
@@ -3095,7 +3094,8 @@ static int musb_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
 	int ret, pos;
 	char info[256];
 
-	udelay(musb_urb_dequeue_udelay);
+	if (musb_urb_dequeue_udelay > 0)
+		udelay(musb_urb_dequeue_udelay);
 	spin_lock_irqsave(&musb->lock, flags);
 	ret = usb_hcd_check_unlink_urb(hcd, urb, status);
 	if (ret) {

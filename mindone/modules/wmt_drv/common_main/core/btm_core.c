@@ -150,6 +150,8 @@ static INT32 _stp_btm_handler(MTKSTP_BTM_T *stp_btm, P_STP_BTM_OP pStpOp)
 		break;
 		/* coredump timeout */
 	case STP_OPID_BTM_DUMP_TIMEOUT:
+		if (stp_dbg_get_coredump_timer_state() != CORE_DUMP_TIMEOUT)
+			break;
 		/* append fake coredump end message */
 		if (dump_sink == 2 && wmt_detect_get_chip_type() == WMT_CHIP_TYPE_COMBO) {
 			stp_dbg_set_coredump_timer_state(CORE_DUMP_DOING);

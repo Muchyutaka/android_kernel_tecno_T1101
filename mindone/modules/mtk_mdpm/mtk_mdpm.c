@@ -415,6 +415,11 @@ unsigned int get_md1_status_reg(void)
 #endif
 }
 
+static bool mdpm_has_section_level_2(void)
+{
+	return md_gen >= 6297;
+}
+
 void init_md1_section_level(u32 *share_mem)
 {
 	u32 mem[SHARE_MEM_SIZE];
@@ -446,8 +451,9 @@ void init_md1_section_level(u32 *share_mem)
 	memcpy(&share_mem[SECTION_LEVEL_START], &mem[SECTION_LEVEL_START],
 		sizeof(u32) * (SECTION_LEVEL_END - SECTION_LEVEL_START + 1));
 
-	memcpy(&share_mem[SECTION_LEVEL_2_START], &mem[SECTION_LEVEL_2_START],
-		sizeof(u32) * (SECTION_LEVEL_2_END - SECTION_LEVEL_2_START + 1));
+	if (mdpm_has_section_level_2())
+		memcpy(&share_mem[SECTION_LEVEL_2_START], &mem[SECTION_LEVEL_2_START],
+			sizeof(u32) * (SECTION_LEVEL_2_END - SECTION_LEVEL_2_START + 1));
 
 	pr_info("AP2MD1 section, 2G: 0x%08x%08x(0x%08x%08x), 3G: 0x%08x%08x(0x%08x %08x)\n",
 		mem[M_2G_SECTION_LEVEL], mem[M_2G_SECTION_1_LEVEL],
@@ -475,12 +481,13 @@ void init_md1_section_level(u32 *share_mem)
 		mem[M_NR_SECTION_2_LEVEL], mem[M_NR_SECTION_3_LEVEL],
 		share_mem[M_NR_SECTION_2_LEVEL],
 		share_mem[M_NR_SECTION_3_LEVEL]);
-	pr_info("MMW_TX1:0x%08x%08x(0x%08x%08x),MMW_TX2:0x%08x%08x(0x%08x%08x)\n",
-		mem[M_MMW_SECTION_LEVEL], mem[M_MMW_SECTION_1_LEVEL],
-		share_mem[M_MMW_SECTION_LEVEL], share_mem[M_MMW_SECTION_1_LEVEL],
-		mem[M_MMW_SECTION_2_LEVEL], mem[M_MMW_SECTION_3_LEVEL],
-		share_mem[M_MMW_SECTION_2_LEVEL],
-		share_mem[M_MMW_SECTION_3_LEVEL]);
+	if (mdpm_has_section_level_2())
+		pr_info("MMW_TX1:0x%08x%08x(0x%08x%08x),MMW_TX2:0x%08x%08x(0x%08x%08x)\n",
+			mem[M_MMW_SECTION_LEVEL], mem[M_MMW_SECTION_1_LEVEL],
+			share_mem[M_MMW_SECTION_LEVEL], share_mem[M_MMW_SECTION_1_LEVEL],
+			mem[M_MMW_SECTION_2_LEVEL], mem[M_MMW_SECTION_3_LEVEL],
+			share_mem[M_MMW_SECTION_2_LEVEL],
+			share_mem[M_MMW_SECTION_3_LEVEL]);
 }
 
 #ifdef GET_MD_SCEANRIO_BY_SHARE_MEMORY
@@ -745,16 +752,19 @@ int get_md1_tx_power(enum md_scenario scenario, u32 *share_mem,
 	else
 		return 0;
 
-	if (mt_mdpm_debug == 2)
-		for (i = 0; i < SHARE_MEM_SIZE; i++) {
-			usedBytes += sprintf(log_buffer + usedBytes, "0x%x ",
-				share_mem[i]);
+	if (mt_mdpm_debug == 2) {
+		int start_idx = mdpm_has_section_level_2() ? 0 : DBM_TABLE_START;
 
-			if ((i + 1) % 10 == 0 || (i + 1) == SHARE_MEM_SIZE) {
+		for (i = start_idx; i < SHARE_MEM_SIZE; i++) {
+			usedBytes += scnprintf(log_buffer + usedBytes,
+				sizeof(log_buffer) - usedBytes, "0x%x ", share_mem[i]);
+
+			if ((i - start_idx + 1) % 10 == 0 || (i + 1) == SHARE_MEM_SIZE) {
 				usedBytes = 0;
 				pr_info("%s\n", log_buffer);
 			}
 		}
+	}
 
 	memset((void *)&mdpm_power_s_tmp, 0, sizeof(struct md_power_status));
 	tx_power_max = 0;

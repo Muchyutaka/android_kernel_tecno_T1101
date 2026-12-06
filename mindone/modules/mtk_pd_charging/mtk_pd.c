@@ -469,11 +469,10 @@ int __mtk_pdc_setup(struct chg_alg_device *alg, int idx)
 
 		__mtk_pdc_get_idx(alg, idx,
 			&pd->pd_boost_idx, &pd->pd_buck_idx);
+		pd_err("[%s]idx:%d:%d:%d:%d vbus:%d cur:%d ret:%d\n", __func__,
+			pd->pd_idx, idx, pd->pd_boost_idx, pd->pd_buck_idx,
+			pd->cap.max_mv[idx], pd->cap.ma[idx], ret);
 	}
-
-	pd_err("[%s]idx:%d:%d:%d:%d vbus:%d cur:%d ret:%d\n", __func__,
-		pd->pd_idx, idx, pd->pd_boost_idx, pd->pd_buck_idx,
-		pd->cap.max_mv[idx], pd->cap.ma[idx], ret);
 
 	pd->pd_idx = idx;
 

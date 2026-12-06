@@ -241,8 +241,8 @@ int pd_hal_get_ibus(struct chg_alg_device *alg, int *ibus)
 		return -EINVAL;
 	hal = chg_alg_dev_get_drv_hal_data(alg);
 	ret = charger_dev_get_ibus(hal->chg1_dev, ibus);
-	if (ret < 0)
-		pd_err("%s: get vbus failed: %d\n", __func__, ret);
+	if (ret < 0 && ret != -EOPNOTSUPP)
+		pd_err("%s: get ibus failed: %d\n", __func__, ret);
 
 	return ret;
 }

@@ -12,7 +12,7 @@ ADAPT = 'mindone/modules/mtk_chg_det/adapter.c'
 ETA = 'mindone/modules/eta6965_charger/eta6965_charger.c'
 HARNESS = Path(__file__).resolve().parent / CHECK
 CASES = ('irq-during-suspend', 'enodata-retry-and-cap', 'silent-attach-in-sleep', 'eta-suspend-resume',
-         'eta-otg-suspend-resume')
+         'eta-otg-suspend-resume', 'eta-otg-off-recheck')
 FLAGS = ['cc', '-std=gnu11', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
          '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-Wno-sign-compare', '-Wno-missing-field-initializers',
          '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
@@ -25,7 +25,7 @@ def fail(message):
 def extract_unit(ctrl, eta):
     c_start = ctrl.index('#define MINDONE_CHR_RETRY_MAX')
     c_end = ctrl.index('static int __init mindone_chr_init')
-    e_otg_start = eta.index('static int eta6965_set_otg(')
+    e_otg_start = eta.index('#define ETA6965_OTG_OFF_DELAY_MS')
     e_otg_end = eta.index('static int eta_op_enable_otg(')
     e_reg_start = eta.index('static int eta_regulator_call(')
     e_reg_end = eta.index('static const struct regulator_ops eta6965_otg_vbus_ops')
@@ -104,8 +104,8 @@ def main():
              'if (!eta->suspend_reg08_valid || rc != 0 ||\n\t\t\t    ((reg08 ^ eta->suspend_reg08) &\n\t\t\t     (REG08_VBUS_STAT_MASK | REG08_PG_STAT_MASK |\n\t\t\t      REG08_CHRG_STAT_MASK)))\n\t\t\t\tnotify = true;',
              'if (0)\n\t\t\t\tnotify = true;'),
             ('eta-drop-otg-suspend-defer', 'eta',
-             'if (suspended) {\n\t\t\teta->otg_pending = true;\n\t\t\teta->otg_desired = en;\n\t\t}',
-             'if (0) {\n\t\t\teta->otg_pending = true;\n\t\t\teta->otg_desired = en;\n\t\t}'),
+             'if (suspended) {\n\t\t\teta->otg_pending = true;\n\t\t\teta->otg_desired = en;\n\t\t\tif (en)\n\t\t\t\teta6965_otg_off_disarm_locked(eta);\n\t\t}',
+             'if (0) {\n\t\t\teta->otg_pending = true;\n\t\t\teta->otg_desired = en;\n\t\t\tif (en)\n\t\t\t\teta6965_otg_off_disarm_locked(eta);\n\t\t}'),
             ('eta-drop-otg-resume-replay', 'eta',
              'if (replay_otg) {\n\t\t\trc = eta6965_logic(eta, ETA_OP_ENABLE_OTG, otg_desired,\n\t\t\t\t\t   NULL);',
              'if (0) {\n\t\t\trc = eta6965_logic(eta, ETA_OP_ENABLE_OTG, otg_desired,\n\t\t\t\t\t   NULL);'),
@@ -115,6 +115,24 @@ def main():
             ('eta-drop-otg-pending-is-enabled', 'eta',
              'if (binding->eta->otg_pending)\n\t\t\t\tret = binding->eta->otg_desired ? 1 : 0;',
              'if (0)\n\t\t\t\tret = binding->eta->otg_desired ? 1 : 0;'),
+            ('eta-drop-otg-off-arm', 'eta',
+             'else\n\t\t\teta6965_otg_off_arm_locked(eta, true);',
+             'else\n\t\t\t(void)eta;'),
+            ('eta-drop-otg-off-disarm', 'eta',
+             'if (en)\n\t\t\teta6965_otg_off_disarm_locked(eta);',
+             'if (0)\n\t\t\teta6965_otg_off_disarm_locked(eta);'),
+            ('eta-drop-otg-off-pg-gate', 'eta',
+             'if (!rc && (reg08 & REG08_PG_STAT_MASK)) {',
+             'if (!rc) {'),
+            ('eta-drop-otg-off-dedup', 'eta',
+             'if (!eta->otg_off_notified || status != eta->otg_off_status) {',
+             'if (1) {'),
+            ('eta-drop-otg-off-suspend-preserve', 'eta',
+             'eta->notify_on_resume = eta->otg_off_checks > 0;',
+             'eta->notify_on_resume = false;'),
+            ('eta-drop-otg-off-resume-arm', 'eta',
+             '} else if (!otg_desired) {\n\t\t\t\tmutex_lock(&eta->lock);\n\t\t\t\teta6965_otg_off_arm_locked(eta, false);\n\t\t\t\tmutex_unlock(&eta->lock);\n\t\t\t}',
+             '} else if (0) {\n\t\t\t\tmutex_lock(&eta->lock);\n\t\t\t\teta6965_otg_off_arm_locked(eta, false);\n\t\t\t\tmutex_unlock(&eta->lock);\n\t\t\t}'),
         )
         for name, target, before, after in mutants:
             m_ctrl, m_eta = ctrl, eta

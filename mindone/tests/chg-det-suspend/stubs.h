@@ -165,6 +165,13 @@ static bool mod_delayed_work(struct workqueue_struct *wq, struct delayed_work *d
 	return true;
 }
 
+static bool cancel_delayed_work(struct delayed_work *dw)
+{
+	bool was = dw->scheduled != 0;
+	dw->scheduled = 0;
+	return was;
+}
+
 static bool cancel_delayed_work_sync(struct delayed_work *dw)
 {
 	bool was = dw->scheduled != 0;
@@ -248,11 +255,16 @@ struct eta6965_device {
 	bool otg_desired;
 	bool suspend_reg08_valid;
 	u8 suspend_reg08;
+	struct delayed_work otg_off_work;
+	u8 otg_off_checks;
+	bool otg_off_notified;
+	u8 otg_off_status;
 	struct wakeup_source *ws;
 	int usb_input_current_limit;
 	struct pinctrl *pinctrl;
 	struct pinctrl_state *ce_low;
 	struct pinctrl_state *ce_high;
+	bool is_secondary;
 };
 
 struct eta6965_platform {

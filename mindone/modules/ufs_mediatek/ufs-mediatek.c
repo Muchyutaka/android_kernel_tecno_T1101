@@ -944,26 +944,57 @@ static u32 ufs_mtk_get_ufs_hci_version(struct ufs_hba *hba)
 	return hba->ufs_version;
 }
 
+static long ufs_mtk_round_clk_rate_stable(struct clk *clk, unsigned long rate)
+{
+	long rounded = clk_round_rate(clk, rate);
+	int i;
+
+	for (i = 0; i < 4 && rounded > 0; i++) {
+		long next = clk_round_rate(clk, rounded);
+
+		if (next == rounded)
+			return rounded;
+		rounded = next;
+	}
+
+	return -ERANGE;
+}
+
 static void ufs_mtk_round_clk_freq(struct ufs_hba *hba, struct ufs_clk_info *clki)
 {
-	long rounded;
+	long max_rounded, min_rounded;
+	u32 orig_max, orig_min, orig_curr;
 
-	if (!clki->clk || !clki->max_freq || !clki->min_freq)
+	if (hba->use_pm_opp || IS_ERR_OR_NULL(clki->clk) ||
+	    !clki->max_freq || !clki->min_freq)
 		return;
 
-	rounded = clk_round_rate(clki->clk, clki->max_freq);
-	if (rounded > 0 && rounded != clki->max_freq) {
-		dev_info(hba->dev, "%s: max_freq %u rounds to %ld\n",
-			 clki->name, clki->max_freq, rounded);
-		clki->max_freq = rounded;
+	orig_max = clki->max_freq;
+	orig_min = clki->min_freq;
+	orig_curr = clki->curr_freq;
+
+	max_rounded = ufs_mtk_round_clk_rate_stable(clki->clk, orig_max);
+	min_rounded = ufs_mtk_round_clk_rate_stable(clki->clk, orig_min);
+	if (max_rounded <= 0 || min_rounded <= 0 ||
+	    min_rounded >= max_rounded || (u64)max_rounded > U32_MAX)
+		return;
+
+	if (max_rounded != orig_max) {
+		dev_dbg(hba->dev, "%s: max_freq %u rounds to %ld\n",
+			clki->name, orig_max, max_rounded);
+		clki->max_freq = max_rounded;
 	}
 
-	rounded = clk_round_rate(clki->clk, clki->min_freq);
-	if (rounded > 0 && rounded != clki->min_freq) {
-		dev_info(hba->dev, "%s: min_freq %u rounds to %ld\n",
-			 clki->name, clki->min_freq, rounded);
-		clki->min_freq = rounded;
+	if (min_rounded != orig_min) {
+		dev_dbg(hba->dev, "%s: min_freq %u rounds to %ld\n",
+			clki->name, orig_min, min_rounded);
+		clki->min_freq = min_rounded;
 	}
+
+	if (orig_curr == orig_max)
+		clki->curr_freq = clki->max_freq;
+	else if (orig_curr == orig_min)
+		clki->curr_freq = clki->min_freq;
 }
 
 /**

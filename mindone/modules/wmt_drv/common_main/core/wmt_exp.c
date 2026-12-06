@@ -888,3 +888,15 @@ VOID mtk_wcn_wmt_mpu_lock_release(VOID)
 }
 EXPORT_SYMBOL(mtk_wcn_wmt_mpu_lock_release);
 
+MTK_WCN_BOOL mtk_wcn_wmt_rst_busy(VOID)
+{
+	return wmt_lib_rst_busy();
+}
+EXPORT_SYMBOL(mtk_wcn_wmt_rst_busy);
+
+INT32 mtk_wcn_wmt_wait_rst_done(UINT32 timeout_ms)
+{
+	return wmt_lib_wait_rst_done(timeout_ms);
+}
+EXPORT_SYMBOL(mtk_wcn_wmt_wait_rst_done);
+

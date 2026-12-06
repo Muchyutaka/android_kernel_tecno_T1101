@@ -7,6 +7,7 @@
 #include <mindone/compat-timer.h>
 
 #include <linux/delay.h>
+#include <linux/cpumask.h>
 #include <linux/kernel.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
@@ -2364,6 +2365,11 @@ static void musb_free(struct musb *musb)
 			disable_irq_wake(musb->nIrq);
 		free_irq(musb->nIrq, musb);
 	}
+	if (cpu_latency_qos_request_active(&musb->isoc_qos_req)) {
+		WRITE_ONCE(musb->isoc_qos_active, false);
+		cancel_work_sync(&musb->isoc_qos_work);
+		cpu_latency_qos_remove_request(&musb->isoc_qos_req);
+	}
 	if (is_dma_capable() && musb->dma_controller) {
 		struct dma_controller *c = musb->dma_controller;
 
@@ -2372,6 +2378,40 @@ static void musb_free(struct musb *musb)
 	}
 
 	usb_put_hcd(musb_to_hcd(musb));
+}
+
+static void musb_isoc_qos_work_fn(struct work_struct *work)
+{
+	struct musb *musb = container_of(work, struct musb, isoc_qos_work);
+	bool active = READ_ONCE(musb->isoc_qos_active);
+
+	if (!cpu_latency_qos_request_active(&musb->isoc_qos_req))
+		return;
+	cpu_latency_qos_update_request(&musb->isoc_qos_req,
+				       active ? 400 : PM_QOS_DEFAULT_VALUE);
+}
+
+void musb_isoc_qos_sync(struct musb *musb)
+{
+	bool active = false;
+	int i;
+
+	if (!musb)
+		return;
+	for (i = 1; i < musb->nr_endpoints; i++) {
+		struct musb_hw_ep *ep = &musb->endpoints[i];
+
+		if ((ep->in_qh && ep->in_qh->type == USB_ENDPOINT_XFER_ISOC) ||
+		    (ep->out_qh && ep->out_qh->type == USB_ENDPOINT_XFER_ISOC)) {
+			active = true;
+			break;
+		}
+	}
+	if (active != READ_ONCE(musb->isoc_qos_active)) {
+		WRITE_ONCE(musb->isoc_qos_active, active);
+		if (cpu_latency_qos_request_active(&musb->isoc_qos_req))
+			schedule_work(&musb->isoc_qos_work);
+	}
 }
 
 /*
@@ -2422,6 +2462,7 @@ int musb_init_controller(struct device *dev, int nIrq, void __iomem *ctrl)
 
 	mtk_musb = musb;
 	sema_init(&musb->musb_lock, 1);
+	pm_suspend_ignore_children(musb->controller, true);
 	pm_runtime_use_autosuspend(musb->controller);
 	pm_runtime_set_autosuspend_delay(musb->controller, 200);
 	pm_runtime_enable(musb->controller);
@@ -2516,19 +2557,21 @@ int musb_init_controller(struct device *dev, int nIrq, void __iomem *ctrl)
 	}
 #endif
 
-	/* Init IRQ workqueue before request_irq */
 	INIT_WORK(&musb->irq_work, musb_irq_work);
+	INIT_WORK(&musb->isoc_qos_work, musb_isoc_qos_work_fn);
+	cpu_latency_qos_add_request(&musb->isoc_qos_req, PM_QOS_DEFAULT_VALUE);
 	pr_debug("musb irq number: %d", musb->nIrq);
 #if IS_ENABLED(CONFIG_USBIF_COMPLIANCE)
 	INIT_WORK(&musb->otg_notifier_work, musb_otg_notifier_work);
 #endif
-	/* attach to the IRQ */
 	if (request_threaded_irq(musb->nIrq, NULL, musb->isr
 			, IRQF_ONESHOT, dev_name(dev), musb)) {
 		DBG(0, "request_irq %d failed!\n", musb->nIrq);
 		status = -ENODEV;
 		goto fail3;
 	}
+	if (cpu_online(4))
+		irq_set_affinity(musb->nIrq, cpumask_of(4));
 #ifdef NEVER
 	musb->nIrq = nIrq;
 	/* FIXME this handles wakeup irqs wrong */
