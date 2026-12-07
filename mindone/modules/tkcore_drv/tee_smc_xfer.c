@@ -24,6 +24,8 @@
 #include <linux/atomic.h>
 #include <linux/hrtimer.h>
 #include <linux/ktime.h>
+#include <linux/moduleparam.h>
+#include <linux/workqueue.h>
 
 #include <linux/tee_clkmgr.h>
 
@@ -167,17 +169,69 @@ smc_return:
 }
 
 
+static int smc_cpu = 7;
+module_param(smc_cpu, int, 0644);
+MODULE_PARM_DESC(smc_cpu, "CPU pinned for TrustKernel SMC execution");
+
+static struct workqueue_struct *tkcore_smc_wq;
+
+struct tee_smc_work_req {
+	struct work_struct work;
+	struct tee_smc_xfer_ctl *ctl;
+	struct smc_param *param;
+};
+
+static void tee_smc_wq_fn(struct work_struct *work)
+{
+	struct tee_smc_work_req *req =
+		container_of(work, struct tee_smc_work_req, work);
+
+	tee_smc_work(req->ctl, req->param);
+}
+
 static inline void __smc_xfer(struct tee_smc_xfer_ctl *ctl, struct smc_param *p)
 {
+	struct workqueue_struct *wq = READ_ONCE(tkcore_smc_wq);
+	int target_cpu = READ_ONCE(smc_cpu);
+
+	if (wq && target_cpu >= 0 && (unsigned int)target_cpu < nr_cpu_ids) {
+		struct tee_smc_work_req req = {
+			.ctl = ctl,
+			.param = p,
+		};
+
+		INIT_WORK_ONSTACK(&req.work, tee_smc_wq_fn);
+		cpus_read_lock();
+		if (cpu_online(target_cpu))
+			queue_work_on(target_cpu, wq, &req.work);
+		else
+			queue_work(wq, &req.work);
+		cpus_read_unlock();
+		flush_work(&req.work);
+		destroy_work_on_stack(&req.work);
+		return;
+	}
 	tee_smc_work(ctl, p);
 }
 
 static int platform_bl_init(struct tee_smc_xfer_ctl *ctl)
 {
+	struct workqueue_struct *wq;
+
+	wq = alloc_workqueue("tkcore_smc", WQ_MEM_RECLAIM, 1);
+	if (!wq)
+		pr_warn("tkcore_smc workqueue alloc failed, using caller CPU\n");
+	WRITE_ONCE(tkcore_smc_wq, wq);
 	return 0;
 }
 
-static void platform_bl_deinit(struct tee_smc_xfer_ctl *ctl) { }
+static void platform_bl_deinit(struct tee_smc_xfer_ctl *ctl)
+{
+	struct workqueue_struct *wq = xchg(&tkcore_smc_wq, NULL);
+
+	if (wq)
+		destroy_workqueue(wq);
+}
 
 static void xfer_enqueue_waiters(struct tee_smc_xfer_ctl *ctl)
 {
