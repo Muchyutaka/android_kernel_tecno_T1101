@@ -342,10 +342,12 @@ static void hyn_irq_report_work(struct work_struct *work)
     struct ts_frame *rep_frame = &hyn_data->rp_buf;
     struct input_dev *dev = hyn_data->input_dev;
     struct hyn_plat_data *dt = &hyn_data->plat_data;
+    bool notify_prox = false;
     u16 xpos,ypos;
     if (READ_ONCE(ts_data->stopping))
         return;
-    hyn_fun->tp_report();
+    if (hyn_fun->tp_report() < 0)
+        return;
     mutex_lock(&ts_data->mutex_report);
     if(rep_frame->report_need & REPORT_KEY){ //key
 #if KEY_USED_POS_REPORT
@@ -358,65 +360,74 @@ static void hyn_irq_report_work(struct work_struct *work)
         input_report_key(dev,dt->key_code[rep_frame->key_id],rep_frame->key_state ? 1:0); 
 #endif
         if(rep_frame->key_state==0){
-            rep_frame->report_need = REPORT_NONE;
-        } 
+            rep_frame->report_need &= ~REPORT_KEY;
+        }
         input_sync(dev);
         HYN_INFO2("report keyid:%d keycode:%d",rep_frame->key_id,dt->key_code[rep_frame->key_id]);
     }
 
-    if(rep_frame->report_need & REPORT_POS){ //pos
-        u8 i;
-        if(rep_frame->rep_num == 0){
-            release_all_finger(ts_data);
-        }
-        else{
-            u8 touch_down = 0;
-            for(i = 0; i < rep_frame->rep_num; i++){
-                HYN_INFO2("id,%d,xy,%d,%d",rep_frame->pos_info[i].pos_id,rep_frame->pos_info[i].pos_x,rep_frame->pos_info[i].pos_y);
-                if(dt->swap_xy){
-                    xpos = rep_frame->pos_info[i].pos_y;
-                    ypos = rep_frame->pos_info[i].pos_x;
-                }
-                else{
-                    xpos = rep_frame->pos_info[i].pos_x;
-                    ypos = rep_frame->pos_info[i].pos_y;
-                }
-                if(ypos > dt->y_resolution || xpos > dt->x_resolution || rep_frame->pos_info[i].pos_id >= ts_data->plat_data.max_touch_num){
-                    HYN_ERROR("Please check dts or FW config !!!");
-                    continue;
-                }
-                if(dt->reverse_x){
-                    xpos = dt->x_resolution-xpos;
-                }
-                if(dt->reverse_y){
-                    ypos = dt->y_resolution-ypos;
-                }
-                rep_frame->pos_info[i].pos_x = xpos;
-                rep_frame->pos_info[i].pos_y = ypos;
-                touch_updata(i,rep_frame->pos_info[i].event? 1:0);
-                if(rep_frame->pos_info[i].event) touch_down++;
+    if(rep_frame->report_need & REPORT_POS){
+        if (ts_data->display_blanked && ts_data->prox_is_enable) {
+            rep_frame->report_need &= ~REPORT_POS;
+        } else {
+            u8 i;
+            if(rep_frame->rep_num == 0){
+                release_all_finger(ts_data);
+                rep_frame->report_need &= ~REPORT_POS;
             }
-            if(touch_down==0){
-                rep_frame->report_need = REPORT_NONE;
-                input_report_key(dev, BTN_TOUCH, 0);
+            else{
+                u8 touch_down = 0;
+                for(i = 0; i < rep_frame->rep_num; i++){
+                    HYN_INFO2("id,%d,xy,%d,%d",rep_frame->pos_info[i].pos_id,rep_frame->pos_info[i].pos_x,rep_frame->pos_info[i].pos_y);
+                    if(dt->swap_xy){
+                        xpos = rep_frame->pos_info[i].pos_y;
+                        ypos = rep_frame->pos_info[i].pos_x;
+                    }
+                    else{
+                        xpos = rep_frame->pos_info[i].pos_x;
+                        ypos = rep_frame->pos_info[i].pos_y;
+                    }
+                    if(ypos > dt->y_resolution || xpos > dt->x_resolution || rep_frame->pos_info[i].pos_id >= ts_data->plat_data.max_touch_num){
+                        HYN_ERROR("Please check dts or FW config !!!");
+                        continue;
+                    }
+                    if(dt->reverse_x){
+                        xpos = dt->x_resolution-xpos;
+                    }
+                    if(dt->reverse_y){
+                        ypos = dt->y_resolution-ypos;
+                    }
+                    rep_frame->pos_info[i].pos_x = xpos;
+                    rep_frame->pos_info[i].pos_y = ypos;
+                    touch_updata(i,rep_frame->pos_info[i].event? 1:0);
+                    if(rep_frame->pos_info[i].event) touch_down++;
+                }
+                if(touch_down==0){
+                    input_report_key(dev, BTN_TOUCH, 0);
 #if HYN_MT_PROTOCOL_B_EN==0
-                input_mt_sync(dev);
+                    input_mt_sync(dev);
 #endif
+                }
             }
+            rep_frame->report_need &= ~REPORT_POS;
+            input_sync(dev);
         }
-        input_sync(dev);
     }
-    else if(rep_frame->report_need & REPORT_PROX){
-        hyn_proximity_report(ts_data->prox_state);
-        rep_frame->report_need = REPORT_NONE;
+    if (rep_frame->report_need & REPORT_PROX) {
+        rep_frame->report_need &= ~REPORT_PROX;
+        notify_prox = true;
     }
 #if (HYN_GESTURE_EN)
-    else if(rep_frame->report_need & REPORT_GES){
+    if (rep_frame->report_need & REPORT_GES) {
         hyn_gesture_report(ts_data);
-        rep_frame->report_need = REPORT_NONE;
+        rep_frame->report_need &= ~REPORT_GES;
     }
-#endif 
+#endif
     mutex_unlock(&ts_data->mutex_report);
+    if (notify_prox) {
+        pm_wakeup_event(ts_data->dev, 500);
+        sysfs_notify(&ts_data->dev->kobj, NULL, "hyn_prox_state");
+    }
 }
 
 static void hyn_esdcheck_work(struct work_struct *work)
@@ -455,10 +466,207 @@ static void hyn_esdcheck_work(struct work_struct *work)
 }
 
 
+static void hyn_prox_set_irq_wake(struct hyn_ts_data *ts_data, bool enable)
+{
+    if (!ts_data->irq_registered)
+        return;
+    if (enable && !ts_data->prox_irq_wake_enabled) {
+        if (enable_irq_wake(ts_data->gpio_irq) == 0)
+            ts_data->prox_irq_wake_enabled = true;
+    } else if (!enable && ts_data->prox_irq_wake_enabled) {
+        disable_irq_wake(ts_data->gpio_irq);
+        ts_data->prox_irq_wake_enabled = false;
+    }
+}
+
+static void hyn_gesture_clear_irq_wake_locked(struct hyn_ts_data *ts_data, bool restore_type)
+{
+    int ret;
+
+    if (!ts_data->gesture_irq_wake_enabled)
+        return;
+    if (ts_data->irq_registered) {
+        if (restore_type)
+            hyn_irq_set(ts_data, DISABLE);
+        ret = disable_irq_wake(ts_data->gpio_irq);
+        if (restore_type)
+            ret |= irq_set_irq_type(ts_data->gpio_irq, ts_data->plat_data.irq_gpio_flags);
+        if (ret < 0)
+            HYN_ERROR("gesture irq_set_irq failed");
+        if (restore_type)
+            hyn_irq_set(ts_data, ENABLE);
+    }
+    ts_data->gesture_irq_wake_enabled = false;
+}
+
+static void hyn_suspend_enter_sleep_locked(struct hyn_ts_data *ts_data)
+{
+    int ret = 0;
+
+    if (ts_data->gesture_is_enable) {
+        hyn_irq_set(ts_data, DISABLE);
+        if (!ts_data->gesture_irq_wake_enabled) {
+            ret = enable_irq_wake(ts_data->gpio_irq);
+            if (ret == 0)
+                ts_data->gesture_irq_wake_enabled = true;
+        }
+        ret |= irq_set_irq_type(ts_data->gpio_irq,
+                                IRQF_TRIGGER_FALLING | IRQF_NO_SUSPEND | IRQF_ONESHOT);
+        if (ret < 0)
+            HYN_ERROR("gesture irq_set_irq failed");
+        hyn_fun->tp_set_workmode(GESTURE_MODE, 0);
+        hyn_irq_set(ts_data, ENABLE);
+        hyn_power_source_ctrl(1);
+    } else {
+        hyn_fun->tp_supend();
+        if (!IS_ERR_OR_NULL(ts_data->plat_data.pinctl))
+            pinctrl_select_state(ts_data->plat_data.pinctl, ts_data->plat_data.pin_suspend);
+        hyn_power_source_ctrl(0);
+    }
+}
+
+static ssize_t hyn_prox_enable_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct hyn_ts_data *ts_data = dev_get_drvdata(dev);
+    u8 enabled = 0;
+
+    if (!ts_data)
+        return -ENODEV;
+    mutex_lock(&ts_data->mutex_report);
+    enabled = ts_data->prox_is_enable ? 1 : 0;
+    mutex_unlock(&ts_data->mutex_report);
+    return snprintf(buf, PAGE_SIZE, "%u\n", enabled);
+}
+
+static ssize_t hyn_prox_enable_store(struct device *dev, struct device_attribute *attr,
+                                     const char *buf, size_t count)
+{
+    struct hyn_ts_data *ts_data = dev_get_drvdata(dev);
+    bool enable;
+    bool already_enabled;
+    int ret;
+
+    if (!ts_data || !hyn_fun || !hyn_fun->tp_prox_handle)
+        return -EOPNOTSUPP;
+    ret = kstrtobool(buf, &enable);
+    if (ret)
+        return ret;
+    mutex_lock(&ts_data->mutex_fs);
+    ret = hyn_protocol_begin(ts_data);
+    if (ret) {
+        mutex_unlock(&ts_data->mutex_fs);
+        return ret;
+    }
+    mutex_lock(&ts_data->mutex_report);
+    already_enabled = ts_data->prox_is_enable != 0;
+    mutex_unlock(&ts_data->mutex_report);
+
+    if (enable) {
+        bool woke_for_prox = false;
+        if (already_enabled && (!ts_data->display_blanked || ts_data->ic_kept_awake_for_prox)) {
+            if (ts_data->display_blanked)
+                hyn_prox_set_irq_wake(ts_data, true);
+            ret = 0;
+        } else {
+            if (ts_data->display_blanked && !ts_data->ic_kept_awake_for_prox) {
+                hyn_gesture_clear_irq_wake_locked(ts_data, true);
+                if (!IS_ERR_OR_NULL(ts_data->plat_data.pinctl))
+                    pinctrl_select_state(ts_data->plat_data.pinctl, ts_data->plat_data.pin_active);
+                hyn_power_source_ctrl(1);
+                hyn_fun->tp_resum();
+                ts_data->ic_kept_awake_for_prox = true;
+                woke_for_prox = true;
+            }
+            ret = hyn_fun->tp_prox_handle(1);
+            if (ret < 0)
+                ret = -EIO;
+            if (!ret && ts_data->display_blanked) {
+                hyn_prox_set_irq_wake(ts_data, true);
+            } else if (ret < 0 && woke_for_prox) {
+                ts_data->ic_kept_awake_for_prox = false;
+                hyn_suspend_enter_sleep_locked(ts_data);
+            }
+        }
+    } else {
+        if (ts_data->display_blanked && !ts_data->ic_kept_awake_for_prox) {
+            mutex_lock(&ts_data->mutex_report);
+            ts_data->prox_is_enable = 0;
+            ts_data->prox_state = PS_FAR_AWAY;
+            ts_data->prox_ts_ns = ktime_get_boottime_ns();
+            mutex_unlock(&ts_data->mutex_report);
+            hyn_prox_set_irq_wake(ts_data, false);
+            ret = 0;
+        } else {
+            ret = hyn_fun->tp_prox_handle(0);
+            if (ret < 0)
+                ret = -EIO;
+            hyn_prox_set_irq_wake(ts_data, false);
+            if (ts_data->display_blanked && ts_data->ic_kept_awake_for_prox) {
+                ts_data->ic_kept_awake_for_prox = false;
+                hyn_suspend_enter_sleep_locked(ts_data);
+            }
+        }
+    }
+    hyn_protocol_end(ts_data);
+    mutex_unlock(&ts_data->mutex_fs);
+    return ret < 0 ? (ssize_t)ret : (ssize_t)count;
+}
+
+static ssize_t hyn_prox_state_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct hyn_ts_data *ts_data = dev_get_drvdata(dev);
+    u8 state;
+    u64 ts_ns;
+
+    if (!ts_data)
+        return -ENODEV;
+    mutex_lock(&ts_data->mutex_report);
+    state = (ts_data->prox_state == PS_NEAR) ? PS_NEAR : PS_FAR_AWAY;
+    ts_ns = ts_data->prox_ts_ns;
+    mutex_unlock(&ts_data->mutex_report);
+    return snprintf(buf, PAGE_SIZE, "%u %llu\n", state, (unsigned long long)ts_ns);
+}
+
+static DEVICE_ATTR(hyn_prox_enable, 0660, hyn_prox_enable_show, hyn_prox_enable_store);
+static DEVICE_ATTR(hyn_prox_state, 0440, hyn_prox_state_show, NULL);
+
+static struct attribute *hyn_prox_attrs[] = {
+    &dev_attr_hyn_prox_enable.attr,
+    &dev_attr_hyn_prox_state.attr,
+    NULL,
+};
+
+static const struct attribute_group hyn_prox_attr_group = {
+    .attrs = hyn_prox_attrs,
+};
+
+static int hyn_prox_init(struct hyn_ts_data *ts_data)
+{
+    int ret;
+
+    ts_data->prox_is_enable = 0;
+    ts_data->prox_state = PS_FAR_AWAY;
+    ts_data->prox_ts_ns = ktime_get_boottime_ns();
+    ret = sysfs_create_group(&ts_data->dev->kobj, &hyn_prox_attr_group);
+    if (ret) {
+        HYN_ERROR("prox sysfs_create_group failed: %d", ret);
+        return ret;
+    }
+    ts_data->prox_registered = true;
+    return 0;
+}
+
+static void hyn_prox_remove_sysfs(struct hyn_ts_data *ts_data)
+{
+    if (ts_data->prox_registered) {
+        sysfs_remove_group(&ts_data->dev->kobj, &hyn_prox_attr_group);
+        ts_data->prox_registered = false;
+    }
+}
+
 static void hyn_resum(struct device *dev)
 {
     int ret = 0;
-    /* drv add by chenjiaxi, support glove mode, begin */
     u8 glove_buf[] = {
         0xD0, 0x01, 0x00, 0x00,
         0x01, 0x20, 0x0F, 0x08, 0x02,
@@ -468,7 +676,6 @@ static void hyn_resum(struct device *dev)
         0x00, 0x00, 0x00, 0x00, 0x80,
         0x01, 0x03, 0x03
     };
-    /* drv add by chenjiaxi, support glove mode, end */
     HYN_ENTER();
     mutex_lock(&hyn_data->mutex_fs);
     if (hyn_protocol_begin(hyn_data)) {
@@ -478,41 +685,39 @@ static void hyn_resum(struct device *dev)
 #if (HYN_WAKE_LOCK_EN==1)
     wake_unlock(&hyn_data->tp_wakelock);
 #endif
-    if(!IS_ERR_OR_NULL(hyn_data->plat_data.pinctl)){
-      pinctrl_select_state(hyn_data->plat_data.pinctl, hyn_data->plat_data.pin_active);  
+    hyn_data->display_blanked = false;
+    if (hyn_data->ic_kept_awake_for_prox) {
+        hyn_prox_set_irq_wake(hyn_data, false);
+        hyn_gesture_clear_irq_wake_locked(hyn_data, true);
+        hyn_data->ic_kept_awake_for_prox = false;
+    } else {
+        if(!IS_ERR_OR_NULL(hyn_data->plat_data.pinctl)){
+          pinctrl_select_state(hyn_data->plat_data.pinctl, hyn_data->plat_data.pin_active);  
+        }
+        hyn_power_source_ctrl(1);
+        hyn_fun->tp_resum();
+        if (hyn_data->prox_is_enable && hyn_fun->tp_prox_handle) {
+            hyn_fun->tp_prox_handle(1);
+        }
+        hyn_gesture_clear_irq_wake_locked(hyn_data, true);
     }
-    hyn_power_source_ctrl(1);
-    hyn_fun->tp_resum();
-    if(hyn_data->prox_is_enable){
-        hyn_fun->tp_prox_handle(1);
-    }
-    else if(hyn_data->gesture_is_enable){
-        hyn_irq_set(hyn_data,DISABLE);
-        ret = disable_irq_wake(hyn_data->client->irq);
-        ret |= irq_set_irq_type(hyn_data->client->irq,hyn_data->plat_data.irq_gpio_flags); 
-        if(ret < 0){
-            HYN_ERROR("gesture irq_set_irq failed");
-        }  
-        hyn_irq_set(hyn_data,ENABLE);
-    }
+    mutex_lock(&hyn_data->mutex_report);
     release_all_finger(hyn_data);
     input_sync(hyn_data->input_dev);
+    mutex_unlock(&hyn_data->mutex_report);
 
-    /* drv add by chenjiaxi, support glove mode, begin */
     if (hyn_data->glove_state) {
         ret = hyn_write_data(hyn_data, glove_buf, 4, 29);
         ret |= hyn_wr_reg(hyn_data, 0xD0000611, 4, 0, 0);
         mdelay(1);
         ret |= hyn_wr_reg(hyn_data, 0xD0000DAB, 4, 0, 0);
     }
-    /* drv add by chenjiaxi, support glove mode, end */
     hyn_protocol_end(hyn_data);
     mutex_unlock(&hyn_data->mutex_fs);
 }
 
 static void hyn_suspend(struct device *dev)
 {
-    int ret = 0;
     HYN_ENTER();
     mutex_lock(&hyn_data->mutex_fs);
     if (hyn_protocol_begin(hyn_data)) {
@@ -522,25 +727,16 @@ static void hyn_suspend(struct device *dev)
 #if (HYN_WAKE_LOCK_EN==1)
     wake_lock(&hyn_data->tp_wakelock);
 #endif
-    if(hyn_data->prox_is_enable ==1){
-    }
-    else if(hyn_data->gesture_is_enable){
-        hyn_irq_set(hyn_data,DISABLE);
-        ret = enable_irq_wake(hyn_data->client->irq);
-        ret |= irq_set_irq_type(hyn_data->client->irq,IRQF_TRIGGER_FALLING|IRQF_NO_SUSPEND|IRQF_ONESHOT); 
-        if(ret < 0){
-            HYN_ERROR("gesture irq_set_irq failed");
-        }  
-        hyn_fun->tp_set_workmode(GESTURE_MODE,0);
-        hyn_irq_set(hyn_data,ENABLE);
-        hyn_power_source_ctrl(1);
-    }
-    else{
-        hyn_fun->tp_supend();
-        if(!IS_ERR_OR_NULL(hyn_data->plat_data.pinctl)){
-            pinctrl_select_state(hyn_data->plat_data.pinctl, hyn_data->plat_data.pin_suspend);
-        }
-        hyn_power_source_ctrl(0);
+    hyn_data->display_blanked = true;
+    if (hyn_data->prox_is_enable == 1) {
+        hyn_data->ic_kept_awake_for_prox = true;
+        hyn_prox_set_irq_wake(hyn_data, true);
+        mutex_lock(&hyn_data->mutex_report);
+        release_all_finger(hyn_data);
+        input_sync(hyn_data->input_dev);
+        mutex_unlock(&hyn_data->mutex_report);
+    } else {
+        hyn_suspend_enter_sleep_locked(hyn_data);
     }
     hyn_protocol_end(hyn_data);
     mutex_unlock(&hyn_data->mutex_fs);
@@ -883,7 +1079,8 @@ static int hyn_ts_probe_locked(struct spi_device *client)
     if (ret)
         goto FREE_RESOURCE;
 #endif
-    ret = hyn_proximity_int(ts_data);
+    device_init_wakeup(ts_data->dev, true);
+    ret = hyn_prox_init(ts_data);
     if (ret)
         goto FREE_RESOURCE;
     ts_data->proximity_initialized = true;
@@ -931,8 +1128,10 @@ static void hyn_ts_remove_locked(struct spi_device *client)
     hyn_tool_fs_exit();
 #endif
     hyn_release_sysfs(ts_data);
-    if (ts_data->proximity_initialized)
-        hyn_proximity_exit();
+    if (ts_data->proximity_initialized) {
+        hyn_prox_remove_sysfs(ts_data);
+        ts_data->proximity_initialized = false;
+    }
 #if HYN_GESTURE_EN
     if (ts_data->gesture_registered)
         hyn_gesture_exit(ts_data);
@@ -947,6 +1146,9 @@ static void hyn_ts_remove_locked(struct spi_device *client)
         destroy_workqueue(ts_data->hyn_workqueue);
         ts_data->hyn_workqueue = NULL;
     }
+    hyn_prox_set_irq_wake(ts_data, false);
+    hyn_gesture_clear_irq_wake_locked(ts_data, false);
+    device_init_wakeup(ts_data->dev, false);
     if (ts_data->irq_registered) {
         free_irq(ts_data->gpio_irq, ts_data);
         ts_data->irq_registered = false;

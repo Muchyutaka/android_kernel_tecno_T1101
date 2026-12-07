@@ -183,12 +183,15 @@ static int cst66xx_report(void)
             hyn_66xxdata->rp_buf.report_need |= REPORT_GES;
             HYN_INFO("gesture_id:%d",tmp_dat);
         }
-    }else if(report_typ == 0xE0){//proximity 
+    } else if (report_typ == 0xE0) {
         u8 state = buf[4] ? PS_FAR_AWAY : PS_NEAR;
-        if(hyn_66xxdata->prox_is_enable && hyn_66xxdata->prox_state != state){
-            hyn_66xxdata->prox_state =state;
+        mutex_lock(&hyn_66xxdata->mutex_report);
+        if (hyn_66xxdata->prox_is_enable && hyn_66xxdata->prox_state != state) {
+            hyn_66xxdata->prox_state = state;
+            hyn_66xxdata->prox_ts_ns = ktime_get_boottime_ns();
             hyn_66xxdata->rp_buf.report_need |= REPORT_PROX;
         }
+        mutex_unlock(&hyn_66xxdata->mutex_report);
     }
     return ret;
 }
@@ -196,19 +199,28 @@ static int cst66xx_report(void)
 static int cst66xx_prox_handle(u8 cmd)
 {
     int ret = 0;
-    switch(cmd){
-        case 1: //enable
+
+    switch (cmd) {
+    case 1:
+        ret = hyn_wr_reg(hyn_66xxdata, 0xD004B001, 4, NULL, 0);
+        if (!ret) {
+            mutex_lock(&hyn_66xxdata->mutex_report);
             hyn_66xxdata->prox_is_enable = 1;
-            hyn_66xxdata->prox_state = 0xAA;
-            ret = hyn_wr_reg(hyn_66xxdata,0xD004B01,4,NULL,0);
-            break;
-        case 0: //disable
-            hyn_66xxdata->prox_is_enable = 0;
-            hyn_66xxdata->prox_state = 0xAA;
-            ret = hyn_wr_reg(hyn_66xxdata,0xD004B00,4,NULL,0);
-            break;
-        default: 
-            break;
+            hyn_66xxdata->prox_state = PS_FAR_AWAY;
+            hyn_66xxdata->prox_ts_ns = ktime_get_boottime_ns();
+            mutex_unlock(&hyn_66xxdata->mutex_report);
+        }
+        break;
+    case 0:
+        ret = hyn_wr_reg(hyn_66xxdata, 0xD004B000, 4, NULL, 0);
+        mutex_lock(&hyn_66xxdata->mutex_report);
+        hyn_66xxdata->prox_is_enable = 0;
+        hyn_66xxdata->prox_state = PS_FAR_AWAY;
+        hyn_66xxdata->prox_ts_ns = ktime_get_boottime_ns();
+        mutex_unlock(&hyn_66xxdata->mutex_report);
+        break;
+    default:
+        break;
     }
     return ret;
 }

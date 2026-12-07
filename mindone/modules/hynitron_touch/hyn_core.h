@@ -35,6 +35,7 @@
 #include <linux/workqueue.h>
 #include <linux/wait.h>
 #include <linux/time.h>
+#include <linux/ktime.h>
 #include <linux/jiffies.h>
 #include <linux/string.h>
 #include <linux/vmalloc.h>
@@ -293,6 +294,12 @@ struct hyn_ts_data {
     u8 log_level;
     u8 prox_is_enable;
     u8 prox_state;
+    u64 prox_ts_ns;
+    bool prox_registered;
+    bool prox_irq_wake_enabled;
+    bool gesture_irq_wake_enabled;
+    bool display_blanked;
+    bool ic_kept_awake_for_prox;
     /* drv add by chenjiaxi, support glove mode, begin */
     u8 glove_state;
     /* drv add by chenjiaxi, support glove mode, end */
@@ -354,10 +361,6 @@ void hyn_release_sysfs(struct hyn_ts_data *ts_data);
 int hyn_gesture_init(struct hyn_ts_data *ts_data);
 void hyn_gesture_report(struct hyn_ts_data *ts_data);
 void hyn_gesture_exit(struct hyn_ts_data *ts_data);
-
-static inline int hyn_proximity_exit(void) { return 0; }
-static inline int hyn_proximity_int(struct hyn_ts_data *ts_data) { (void)ts_data; return 0; }
-static inline int hyn_proximity_report(u8 proximity_value) { (void)proximity_value; return 0; }
 
 int hyn_wait_irq_timeout(struct hyn_ts_data *ts_data,int msec);
 int factory_multitest(struct hyn_ts_data *ts_data ,char *cfg_path, u8 *data,s16 *test_th,u8 test_item);

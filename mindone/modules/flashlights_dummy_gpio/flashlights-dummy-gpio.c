@@ -15,6 +15,7 @@
 #include <linux/ktime.h>
 #include <linux/workqueue.h>
 #include <linux/mutex.h>
+#include <linux/atomic.h>
 #include <linux/bitops.h>
 #include <linux/of.h>
 #include <linux/list.h>
@@ -47,12 +48,10 @@ static struct work_struct fl_dummy_work;
 #define DUMMY_PINCTRL_PINSTATE_HIGH 1
 #define DUMMY_PINCTRL_PIN_STROBE 1
 
-/* Output is binary: one brightness level. The level's current is UNKNOWN (needs the
- * board schematic), so FLASH_IOC_GET_DUTY_CURRENT is deliberately NOT implemented:
- * we won't invent milliamps -- let the framework honestly see "not supported". */
-#define DUMMY_LEVEL_NUM   1
-#define DUMMY_LEVEL_TORCH 1
-#define DUMMY_HW_TIMEOUT  0
+#define DUMMY_LEVEL_NUM 30
+#define DUMMY_LEVEL_TORCH 7
+#define DUMMY_HW_TIMEOUT 0
+#define DUMMY_STROBE_MAX_TIMEOUT_MS 1500
 #define DUMMY_PINCTRL_STATE_XXX_HIGH "gpio_flashled_on"
 #define DUMMY_PINCTRL_STATE_XXX_LOW  "gpio_flashled_off"
 static struct pinctrl *fl_dummy_pinctrl;
@@ -120,7 +119,7 @@ static int fl_dummy_pinctrl_set(int pin, int state)
 {
 	int ret = 0;
 
-	if (IS_ERR(fl_dummy_pinctrl)) {
+	if (IS_ERR_OR_NULL(fl_dummy_pinctrl)) {
 		pr_info("pinctrl is not available\n");
 		return -1;
 	}
@@ -128,20 +127,20 @@ static int fl_dummy_pinctrl_set(int pin, int state)
 	switch (pin) {
 	case DUMMY_PINCTRL_PIN_XXX:
 		if (state == DUMMY_PINCTRL_PINSTATE_LOW &&
-				!IS_ERR(fl_dummy_xxx_low))
+				!IS_ERR_OR_NULL(fl_dummy_xxx_low))
 			pinctrl_select_state(fl_dummy_pinctrl, fl_dummy_xxx_low);
 		else if (state == DUMMY_PINCTRL_PINSTATE_HIGH &&
-				!IS_ERR(fl_dummy_xxx_high))
+				!IS_ERR_OR_NULL(fl_dummy_xxx_high))
 			pinctrl_select_state(fl_dummy_pinctrl, fl_dummy_xxx_high);
 		else
 			pr_info("set err, pin(%d) state(%d)\n", pin, state);
 		break;
 	case DUMMY_PINCTRL_PIN_STROBE:
 		if (state == DUMMY_PINCTRL_PINSTATE_LOW &&
-				!IS_ERR(fl_dummy_strobe_low))
+				!IS_ERR_OR_NULL(fl_dummy_strobe_low))
 			pinctrl_select_state(fl_dummy_pinctrl, fl_dummy_strobe_low);
 		else if (state == DUMMY_PINCTRL_PINSTATE_HIGH &&
-				!IS_ERR(fl_dummy_strobe_high))
+				!IS_ERR_OR_NULL(fl_dummy_strobe_high))
 			pinctrl_select_state(fl_dummy_pinctrl, fl_dummy_strobe_high);
 		else
 			pr_info("set err, pin(%d) state(%d)\n", pin, state);
@@ -156,139 +155,153 @@ static int fl_dummy_pinctrl_set(int pin, int state)
 }
 
 
-/******************************************************************************
- * dummy operations
- *****************************************************************************/
-
-/* Last requested brightness and the mask of enabled channels. Both "channels"
- * (ct 0/1) on this board sit on the same gpio_flashled pin, so we only turn the
- * pin off when BOTH channels are off -- otherwise disabling the flash would
- * also turn off the torch.
- */
+static struct hrtimer fl_dummy_timer;
+static unsigned int fl_dummy_timeout_ms;
 static int fl_dummy_duty;
 static unsigned int fl_dummy_on_mask;
+static bool fl_dummy_timer_armed;
+static atomic_t fl_dummy_timer_gen = ATOMIC_INIT(0);
+static atomic_t fl_dummy_fired_gen = ATOMIC_INIT(0);
 
-/* flashlight enable function */
-static int fl_dummy_enable_ch(int channel)
+static bool fl_dummy_is_strobe_duty(int level)
+{
+	return level >= DUMMY_LEVEL_TORCH &&
+		!IS_ERR_OR_NULL(fl_dummy_strobe_high) &&
+		!IS_ERR_OR_NULL(fl_dummy_strobe_low);
+}
+
+static void fl_dummy_disarm_timer_locked(void)
+{
+	fl_dummy_timer_armed = false;
+	hrtimer_cancel(&fl_dummy_timer);
+	atomic_inc(&fl_dummy_timer_gen);
+}
+
+static void fl_dummy_arm_timer_locked(unsigned int timeout_ms)
+{
+	ktime_t ktime;
+
+	fl_dummy_disarm_timer_locked();
+	if (!timeout_ms)
+		return;
+	fl_dummy_timer_armed = true;
+	ktime = ktime_set(timeout_ms / 1000, (timeout_ms % 1000) * 1000000);
+	hrtimer_start(&fl_dummy_timer, ktime, HRTIMER_MODE_REL);
+}
+
+static int fl_dummy_enable_ch_locked(int channel)
 {
 	fl_dummy_on_mask |= BIT(channel);
+	fl_dummy_pinctrl_set(DUMMY_PINCTRL_PIN_STROBE,
+			fl_dummy_is_strobe_duty(fl_dummy_duty) ?
+			DUMMY_PINCTRL_PINSTATE_HIGH :
+			DUMMY_PINCTRL_PINSTATE_LOW);
 	return fl_dummy_pinctrl_set(DUMMY_PINCTRL_PIN_XXX,
 			DUMMY_PINCTRL_PINSTATE_HIGH);
 }
 
-static int fl_dummy_enable(void)
-{
-	return fl_dummy_enable_ch(0);
-}
-
-/* flashlight disable function */
-static int fl_dummy_disable_ch(int channel)
+static int fl_dummy_disable_ch_locked(int channel)
 {
 	fl_dummy_on_mask &= ~BIT(channel);
 	if (fl_dummy_on_mask)
-		return 0;	/* another channel is still on */
-	return fl_dummy_pinctrl_set(DUMMY_PINCTRL_PIN_XXX,
+		return 0;
+	fl_dummy_disarm_timer_locked();
+	fl_dummy_pinctrl_set(DUMMY_PINCTRL_PIN_XXX,
+			DUMMY_PINCTRL_PINSTATE_LOW);
+	return fl_dummy_pinctrl_set(DUMMY_PINCTRL_PIN_STROBE,
 			DUMMY_PINCTRL_PINSTATE_LOW);
 }
 
-static int fl_dummy_disable(void)
+static int fl_dummy_disable_locked(void)
 {
 	fl_dummy_on_mask = 0;
-	return fl_dummy_pinctrl_set(DUMMY_PINCTRL_PIN_XXX,
+	fl_dummy_disarm_timer_locked();
+	fl_dummy_pinctrl_set(DUMMY_PINCTRL_PIN_XXX,
+			DUMMY_PINCTRL_PINSTATE_LOW);
+	return fl_dummy_pinctrl_set(DUMMY_PINCTRL_PIN_STROBE,
 			DUMMY_PINCTRL_PINSTATE_LOW);
 }
 
-/* set flashlight level.
- * Output is binary, it does not set brightness: we just remember the level and
- * do NOT turn off the light (in the template this function turned off the pin
- * right before FLASH_IOC_SET_ONOFF).
- */
-static int fl_dummy_set_level(int level)
+static int fl_dummy_set_level_locked(int level)
 {
+	if (level < 0)
+		level = 0;
+	else if (level >= DUMMY_LEVEL_NUM)
+		level = DUMMY_LEVEL_NUM - 1;
 	fl_dummy_duty = level;
 	pr_debug("set level %d\n", level);
 	return 0;
 }
 
-/* flashlight init */
-static int fl_dummy_init(void)
+static int fl_dummy_init_locked(void)
 {
-	fl_dummy_on_mask = 0;
-	return fl_dummy_pinctrl_set(DUMMY_PINCTRL_PIN_XXX,
-			DUMMY_PINCTRL_PINSTATE_LOW);
+	return fl_dummy_disable_locked();
 }
 
-/* flashlight uninit */
-static int fl_dummy_uninit(void)
+static int fl_dummy_uninit_locked(void)
 {
-	fl_dummy_on_mask = 0;
-	fl_dummy_pinctrl_set(DUMMY_PINCTRL_PIN_STROBE,
-			DUMMY_PINCTRL_PINSTATE_LOW);
-	return fl_dummy_pinctrl_set(DUMMY_PINCTRL_PIN_XXX,
-			DUMMY_PINCTRL_PINSTATE_LOW);
+	fl_dummy_timeout_ms = 0;
+	fl_dummy_duty = 0;
+	return fl_dummy_disable_locked();
 }
-
-/******************************************************************************
- * Timer and work queue
- *****************************************************************************/
-static struct hrtimer fl_dummy_timer;
-static unsigned int fl_dummy_timeout_ms;
 
 static void fl_dummy_work_disable(struct work_struct *data)
 {
 	pr_debug("work queue callback\n");
-	fl_dummy_disable();
+	mutex_lock(&fl_dummy_mutex);
+	if (fl_dummy_timer_armed &&
+			atomic_read(&fl_dummy_fired_gen) ==
+			atomic_read(&fl_dummy_timer_gen))
+		fl_dummy_disable_locked();
+	mutex_unlock(&fl_dummy_mutex);
 }
 
 static enum hrtimer_restart fl_dummy_timer_func(struct hrtimer *timer)
 {
+	atomic_set(&fl_dummy_fired_gen, atomic_read(&fl_dummy_timer_gen));
 	schedule_work(&fl_dummy_work);
 	return HRTIMER_NORESTART;
 }
 
-
-/******************************************************************************
- * Flashlight operations
- *****************************************************************************/
 static int fl_dummy_ioctl(unsigned int cmd, unsigned long arg)
 {
 	struct flashlight_dev_arg *fl_arg;
 	int channel;
-	ktime_t ktime;
-	unsigned int s;
-	unsigned int ns;
+	int ret = 0;
 
 	fl_arg = (struct flashlight_dev_arg *)arg;
 	channel = fl_arg->channel;
+	if (channel < 0 || channel >= BITS_PER_TYPE(fl_dummy_on_mask))
+		return -EINVAL;
 
+	mutex_lock(&fl_dummy_mutex);
 	switch (cmd) {
 	case FLASH_IOC_SET_TIME_OUT_TIME_MS:
 		pr_debug("FLASH_IOC_SET_TIME_OUT_TIME_MS(%d): %d\n",
 				channel, (int)fl_arg->arg);
-		fl_dummy_timeout_ms = fl_arg->arg;
+		fl_dummy_timeout_ms = (int)fl_arg->arg < 0 ? 0 : (unsigned int)fl_arg->arg;
 		break;
 
 	case FLASH_IOC_SET_DUTY:
 		pr_debug("FLASH_IOC_SET_DUTY(%d): %d\n",
 				channel, (int)fl_arg->arg);
-		fl_dummy_set_level(fl_arg->arg);
+		fl_dummy_set_level_locked(fl_arg->arg);
 		break;
 
 	case FLASH_IOC_SET_ONOFF:
 		pr_debug("FLASH_IOC_SET_ONOFF(%d): %d\n",
 				channel, (int)fl_arg->arg);
 		if (fl_arg->arg == 1) {
-			if (fl_dummy_timeout_ms) {
-				s = fl_dummy_timeout_ms / 1000;
-				ns = fl_dummy_timeout_ms % 1000 * 1000000;
-				ktime = ktime_set(s, ns);
-				hrtimer_start(&fl_dummy_timer, ktime,
-						HRTIMER_MODE_REL);
+			unsigned int timeout_ms = fl_dummy_timeout_ms;
+
+			if (fl_dummy_is_strobe_duty(fl_dummy_duty)) {
+				if (!timeout_ms || timeout_ms > DUMMY_STROBE_MAX_TIMEOUT_MS)
+					timeout_ms = DUMMY_STROBE_MAX_TIMEOUT_MS;
 			}
-			fl_dummy_enable_ch(channel);
+			fl_dummy_arm_timer_locked(timeout_ms);
+			fl_dummy_enable_ch_locked(channel);
 		} else {
-			fl_dummy_disable_ch(channel);
-			hrtimer_cancel(&fl_dummy_timer);
+			fl_dummy_disable_ch_locked(channel);
 		}
 		break;
 	case FLASH_IOC_GET_DUTY_NUMBER:
@@ -300,28 +313,39 @@ static int fl_dummy_ioctl(unsigned int cmd, unsigned long arg)
 		break;
 
 	case FLASH_IOC_GET_HW_TIMEOUT:
-		/* no hardware watchdog on the pin -- the software hrtimer turns it off */
 		fl_arg->arg = DUMMY_HW_TIMEOUT;
+		break;
+
+	case FLASH_IOC_IS_CHARGER_READY:
+		fl_arg->arg = FLASHLIGHT_CHARGER_READY;
+		break;
+
+	case FLASH_IOC_SET_SCENARIO:
+		break;
+
+	case FLASH_IOC_GET_HW_FAULT:
+	case FLASH_IOC_GET_HW_FAULT2:
+		fl_arg->arg = 0;
 		break;
 
 	default:
 		pr_debug("No such command and arg(%d): (%d, %d)\n",
 				channel, _IOC_NR(cmd), (int)fl_arg->arg);
-		return -ENOTTY;
+		ret = -ENOTTY;
+		break;
 	}
+	mutex_unlock(&fl_dummy_mutex);
 
-	return 0;
+	return ret;
 }
 
 static int fl_dummy_open(void)
 {
-	/* Move to set driver for saving power */
 	return 0;
 }
 
 static int fl_dummy_release(void)
 {
-	/* Move to set driver for saving power */
 	return 0;
 }
 
@@ -329,17 +353,16 @@ static int fl_dummy_set_driver(int set)
 {
 	int ret = 0;
 
-	/* set chip and usage count */
 	mutex_lock(&fl_dummy_mutex);
 	if (set) {
 		if (!use_count)
-			ret = fl_dummy_init();
+			ret = fl_dummy_init_locked();
 		use_count++;
 		pr_debug("Set driver: %d\n", use_count);
 	} else {
 		use_count--;
 		if (!use_count)
-			ret = fl_dummy_uninit();
+			ret = fl_dummy_uninit_locked();
 		if (use_count < 0)
 			use_count = 0;
 		pr_debug("Unset driver: %d\n", use_count);
@@ -351,12 +374,26 @@ static int fl_dummy_set_driver(int set)
 
 static ssize_t fl_dummy_strobe_store(struct flashlight_arg arg)
 {
+	int dur = arg.dur;
+
+	if (dur < 0)
+		dur = 0;
+	if (fl_dummy_is_strobe_duty(arg.level) && dur > DUMMY_STROBE_MAX_TIMEOUT_MS)
+		dur = DUMMY_STROBE_MAX_TIMEOUT_MS;
+
 	fl_dummy_set_driver(1);
-	fl_dummy_set_level(arg.level);
+	mutex_lock(&fl_dummy_mutex);
+	fl_dummy_set_level_locked(arg.level);
 	fl_dummy_timeout_ms = 0;
-	fl_dummy_enable();
-	msleep(arg.dur);
-	fl_dummy_disable();
+	fl_dummy_arm_timer_locked(fl_dummy_is_strobe_duty(fl_dummy_duty) ?
+			DUMMY_STROBE_MAX_TIMEOUT_MS : 0);
+	fl_dummy_enable_ch_locked(0);
+	mutex_unlock(&fl_dummy_mutex);
+	if (dur > 0)
+		msleep(dur);
+	mutex_lock(&fl_dummy_mutex);
+	fl_dummy_disable_locked();
+	mutex_unlock(&fl_dummy_mutex);
 	fl_dummy_set_driver(0);
 
 	return 0;
@@ -484,9 +521,11 @@ static int fl_dummy_probe(struct platform_device *pdev)
 	/* init work queue */
 	INIT_WORK(&fl_dummy_work, fl_dummy_work_disable);
 
-	/* init timer */
 	mindone_hrtimer_setup(&fl_dummy_timer, fl_dummy_timer_func, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	fl_dummy_timeout_ms = 100;
+	fl_dummy_timeout_ms = 0;
+	fl_dummy_duty = 0;
+	fl_dummy_on_mask = 0;
+	fl_dummy_timer_armed = false;
 
 	/* init chip hw */
 	fl_dummy_chip_init();
@@ -534,8 +573,12 @@ static void fl_dummy_remove(struct platform_device *pdev)
 	else
 		flashlight_dev_unregister(DUMMY_NAME);
 
-	/* flush work queue */
-	flush_work(&fl_dummy_work);
+	hrtimer_cancel(&fl_dummy_timer);
+	cancel_work_sync(&fl_dummy_work);
+	mutex_lock(&fl_dummy_mutex);
+	fl_dummy_uninit_locked();
+	use_count = 0;
+	mutex_unlock(&fl_dummy_mutex);
 
 	pr_debug("Remove done.\n");
 
