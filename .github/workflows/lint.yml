@@ -89,9 +89,10 @@ jobs:
 
       - name: Run kernel host test suite
         env:
-          ASAN_OPTIONS: detect_leaks=0:symbolize=0
+          ASAN_OPTIONS: detect_leaks=0:symbolize=0:disable_coredump=1
         run: |
           set -eu
+          ulimit -c 0
           mkdir -p "$RUNNER_TEMP/clang-bin"
           ln -sf "$(command -v clang)" "$RUNNER_TEMP/clang-bin/cc"
           ln -sf "$(command -v clang)" "$RUNNER_TEMP/clang-bin/clang"

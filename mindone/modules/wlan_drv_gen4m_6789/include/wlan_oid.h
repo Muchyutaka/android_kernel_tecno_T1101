@@ -3460,6 +3460,7 @@ uint32_t wlanoidSetPacketFilter(struct ADAPTER *prAdapter,
 				uint32_t u4SetBufferLen);
 
 #if CFG_ENABLE_WIFI_DIRECT_CFG_80211
+struct BSS_INFO;
 uint32_t wlanSuspendMgmtFilterMask(struct ADAPTER *prAdapter);
 void wlanRefreshSuspendPacketFilter(struct ADAPTER *prAdapter,
 				    struct BSS_INFO *prBssInfo);

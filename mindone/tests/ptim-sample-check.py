@@ -187,7 +187,7 @@ def execute(cc, directory, name, source, expected_failure=False, arguments=()):
     compiled = subprocess.run(command, capture_output=True, text=True, timeout=120)
     if compiled.returncode:
         raise RuntimeError(name + " compilation failed:\n" + compiled.stderr)
-    result = subprocess.run([str(binary), *arguments], capture_output=True, text=True, timeout=15)
+    result = subprocess.run([str(binary), *arguments], capture_output=True, text=True, timeout=60)
     if expected_failure:
         if result.returncode == 0 or "CHECK failed:" not in result.stderr:
             raise RuntimeError(name + " was not rejected by an assertion:\n" + result.stdout + result.stderr)

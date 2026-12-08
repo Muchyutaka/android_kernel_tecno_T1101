@@ -118,9 +118,16 @@ def main():
     prelude = (here / 'prelude.c').read_text()
     cases = (here / 'cases.c').read_text()
     oid = (tree / OID_SRC).read_text()
+    oid_hdr = (tree / OID_HDR).read_text()
     init = (tree / INIT_SRC).read_text()
     nic = (tree / NIC_SRC).read_text()
     p2p = (tree / P2P_SRC).read_text()
+
+    proto_block = one(
+        oid_hdr,
+        r'^#if CFG_ENABLE_WIFI_DIRECT_CFG_80211\n(?:(?!^#endif\b).)*?wlanRefreshSuspendPacketFilter(?:(?!^#endif\b).)*?^#endif')
+    if not re.search(r'^\s*struct\s+BSS_INFO\s*;', proto_block, re.M):
+        fail('wlan_oid.h missing file-scope forward declaration for struct BSS_INFO')
 
     suspend = one(init, r'^void wlanSetSuspendMode\(struct GLUE_INFO \*prGlueInfo,.*?^\}')
     if not re.search(r'u4PacketFilter\s*=\s*\n?\s*prGlueInfo->prAdapter->u4OsPacketFilter\s*&\s*\n?\s*\(~PARAM_PACKET_FILTER_P2P_MASK\);',
@@ -150,6 +157,24 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix=CHECK + '-') as temporary:
         work = Path(temporary)
+        proto_path = work / 'proto_check.c'
+        proto_path.write_text(
+            '#include <stdint.h>\n'
+            '#define CFG_ENABLE_WIFI_DIRECT_CFG_80211 1\n'
+            'struct ADAPTER;\n'
+            + proto_block + '\n'
+            'struct BSS_INFO { int dummy; };\n'
+            'void proto_check_call(struct ADAPTER *a, struct BSS_INFO *b) {\n'
+            '    wlanRefreshSuspendPacketFilter(a, b);\n'
+            '}\n'
+        )
+        proto_res = subprocess.run(
+            ['cc', '-std=gnu11', '-c', '-Wall', '-Wextra', '-Werror',
+             '-Werror=visibility', str(proto_path), '-o', str(work / 'proto_check.o')],
+            capture_output=True, text=True, timeout=60)
+        if proto_res.returncode:
+            fail(f'wlan_oid.h prototype visibility check failed:\n{proto_res.stdout}{proto_res.stderr}')
+
         binary = build(work, 'candidate', abi_text, prelude + '\n' + extracted + cases)
         result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600)
         if result.returncode:

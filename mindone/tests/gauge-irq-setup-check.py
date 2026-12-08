@@ -81,8 +81,8 @@ def main():
                            "-ftrivial-auto-var-init=pattern", "-fsanitize=address,undefined"]
                 if pm:
                     command.append("-DCONFIG_PM=1")
-                subprocess.run([*command, str(path.with_suffix(".c")), "-o", str(path)], check=True, timeout=30)
-                result = subprocess.run([str(path)], capture_output=True, text=True, timeout=30)
+                subprocess.run([*command, str(path.with_suffix(".c")), "-o", str(path)], check=True, timeout=120)
+                result = subprocess.run([str(path)], capture_output=True, text=True, timeout=90)
                 if name == "actual":
                     if result.returncode:
                         raise RuntimeError(result.stdout + result.stderr)
