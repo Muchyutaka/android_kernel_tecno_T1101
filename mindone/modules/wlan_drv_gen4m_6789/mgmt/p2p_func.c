@@ -4976,8 +4976,10 @@ void p2pFuncUpdateMgmtFrameRegister(IN struct ADAPTER *prAdapter,
 		 * .prP2pFsmInfo->u4P2pPacketFilter = u4OsFilter;
 		 */
 
-		if ((prAdapter->u4OsPacketFilter
-			& PARAM_PACKET_FILTER_P2P_MASK) ^ u4OsFilter) {
+		if (((prAdapter->u4OsPacketFilter
+			& PARAM_PACKET_FILTER_P2P_MASK) ^ u4OsFilter) ||
+		    (prAdapter->prGlueInfo &&
+		     prAdapter->prGlueInfo->fgIsInSuspendMode)) {
 
 			prAdapter->u4OsPacketFilter &=
 				~PARAM_PACKET_FILTER_P2P_MASK;

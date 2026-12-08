@@ -11,7 +11,8 @@ HARNESS = Path(__file__).resolve().parent / CHECK
 SOURCE = 'mindone/modules/extcon_mtk_usb/extcon_mtk_usb.c'
 HEADER = 'mindone/modules/include/mindone/extcon-mtk-usb.h'
 ACCDET = 'mindone/modules/mt6358_accdet/mt6358_accdet.c'
-CASES = ('no-tcpm', 'pc', 'otg', 'dr-swap', 'audio', 'audio-late', 'psy-error', 'no-bypass', 'probe', 'fork-parity')
+CASES = ('no-tcpm', 'pc', 'otg', 'dr-swap', 'audio', 'audio-late', 'psy-error', 'dr-swap-psy-error',
+         'no-bypass', 'probe', 'fork-parity')
 FORBIDDEN = re.compile(r'\b(tcpc_\w+|tcpm_\w+|tcpci_\w+|register_tcp_dev_notifier|TCP_NOTIFY_\w+|regulator_\w+)\b')
 MUTANTS = (
     ('tcpm-gates-device', '\tdata = mtk_usb_extcon_data_port(extcon);\n',
@@ -27,7 +28,12 @@ MUTANTS = (
     ('altmode-as-audio', '\tif (state->alt)\n\t\treturn 0;\n', ''),
     ('error-clears-role', '\t\tdev_warn(extcon->dev, "charger type unreadable (%d), role kept\\n",\n\t\t\t ret);\n\t\treturn;\n',
      '\t\tmtk_usb_extcon_set_role(extcon, USB_ROLE_NONE);\n\t\treturn;\n'),
-    ('host-error-keeps-stale-host', '\t\tif (extcon->role == USB_ROLE_HOST && port_role == USB_ROLE_NONE) {\n\t\t\t*role = USB_ROLE_NONE;\n\t\t\treturn 0;\n\t\t}\n', ''),
+    ('host-error-keeps-stale-host',
+     '\t\tif (extcon->role == USB_ROLE_HOST) {\n\t\t\t*role = USB_ROLE_NONE;\n\t\t\treturn 0;\n\t\t}\n', ''),
+    ('host-error-needs-port-none',
+     '\t\tif (extcon->role == USB_ROLE_HOST) {\n',
+     '\t\tif (extcon->role == USB_ROLE_HOST && port_role == USB_ROLE_NONE) {\n'),
+    ('host-error-drops-any-role', '\t\tif (extcon->role == USB_ROLE_HOST) {\n', '\t\tif (port_role != USB_ROLE_HOST) {\n'),
     ('no-bypass-follows-charger', '\tif (!extcon->bypss_typec_sink) {\n\t\t*role = port_role;\n\t\treturn 0;\n\t}\n', ''),
     ('no-audio-off-on-unbind', '\tret = devm_add_action_or_reset(dev, mtk_usb_extcon_audio_off, NULL);\n', '\tret = 0;\n'),
 )

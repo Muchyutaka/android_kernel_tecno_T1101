@@ -82,6 +82,9 @@ struct nfc_dev {
 	spinlock_t irq_enabled_lock;
 	bool irq_enabled;
 	bool irq_wake_up;
+	bool pm_wake_window;
+	bool pm_wake_claimed;
+	bool irq_high_at_suspend;
 	bool release_read;
 	bool ven_high;
 	bool dwl_high;
@@ -93,6 +96,11 @@ struct nfc_dev {
 static int nfc_irq_level(struct nfc_dev *nfc)
 {
 	return gpiod_get_value(nfc->pins->irq_gpio);
+}
+
+static bool nfc_irq_high(struct nfc_dev *nfc)
+{
+	return nfc_irq_level(nfc) > 0;
 }
 
 static void nfc_set_ven(struct nfc_dev *nfc, bool high)
@@ -148,11 +156,35 @@ static bool nfc_is_irq_enabled(struct nfc_dev *nfc)
 	return enabled;
 }
 
+static void nfc_set_pm_wake_window(struct nfc_dev *nfc, bool open)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&nfc->irq_enabled_lock, flags);
+	nfc->pm_wake_window = open;
+	if (open)
+		nfc->pm_wake_claimed = false;
+	spin_unlock_irqrestore(&nfc->irq_enabled_lock, flags);
+}
+
+static bool nfc_try_claim_pm_wake(struct nfc_dev *nfc)
+{
+	unsigned long flags;
+	bool claim;
+
+	spin_lock_irqsave(&nfc->irq_enabled_lock, flags);
+	claim = nfc->pm_wake_window && !nfc->pm_wake_claimed;
+	if (claim)
+		nfc->pm_wake_claimed = true;
+	spin_unlock_irqrestore(&nfc->irq_enabled_lock, flags);
+	return claim;
+}
+
 static irqreturn_t nfc_irq_handler(int irq, void *dev_id)
 {
 	struct nfc_dev *nfc = dev_id;
 
-	if (device_may_wakeup(&nfc->client->dev))
+	if (device_may_wakeup(&nfc->client->dev) && nfc_try_claim_pm_wake(nfc))
 		pm_wakeup_event(&nfc->client->dev, WAKEUP_SRC_TIMEOUT_MS);
 	nfc_disable_irq(nfc);
 	wake_up_all(&nfc->read_wq);
@@ -168,10 +200,10 @@ static int nfc_wait_irq(struct nfc_dev *nfc)
 			return 1;
 		if (!READ_ONCE(nfc->ven_high))
 			return -EIO;
-		if (nfc_irq_level(nfc))
+		if (nfc_irq_high(nfc))
 			return 0;
 		nfc_enable_irq(nfc);
-		if (!nfc_irq_level(nfc)) {
+		if (!nfc_irq_high(nfc)) {
 			ret = wait_event_interruptible(
 				nfc->read_wq,
 				!nfc_is_irq_enabled(nfc) ||
@@ -187,7 +219,7 @@ static int nfc_wait_irq(struct nfc_dev *nfc)
 			return 1;
 		if (!READ_ONCE(nfc->ven_high))
 			return -EIO;
-		if (nfc_irq_level(nfc))
+		if (nfc_irq_high(nfc))
 			return 0;
 		dev_warn_ratelimited(&nfc->client->dev, "spurious interrupt\n");
 	}
@@ -233,7 +265,7 @@ static ssize_t nfc_write(struct file *filp, const char __user *buf,
 		mutex_unlock(&nfc->write_mutex);
 		return -EFAULT;
 	}
-	for (i = 0; i < MAX_WRITE_IRQ_COUNT && nfc_irq_level(nfc); i++)
+	for (i = 0; i < MAX_WRITE_IRQ_COUNT && nfc_irq_high(nfc); i++)
 		usleep_range(WRITE_RETRY_WAIT_US, WRITE_RETRY_WAIT_US + 100);
 	for (i = 1; i <= MAX_WRITE_RETRY_COUNT; i++) {
 		ret = i2c_master_send(nfc->client, nfc->write_kbuf, count);
@@ -529,9 +561,14 @@ static int nfc_i2c_suspend(struct device *dev)
 	struct nfc_dev *nfc = dev_get_drvdata(dev);
 
 	mutex_lock(&nfc->dev_ref_mutex);
-	if (device_may_wakeup(dev) && READ_ONCE(nfc->ven_high) &&
-	    !enable_irq_wake(nfc->client->irq))
-		nfc->irq_wake_up = true;
+	if (device_may_wakeup(dev) && READ_ONCE(nfc->ven_high)) {
+		nfc_set_pm_wake_window(nfc, true);
+		nfc->irq_high_at_suspend = nfc_irq_high(nfc);
+		if (!enable_irq_wake(nfc->client->irq))
+			nfc->irq_wake_up = true;
+	} else {
+		nfc->irq_high_at_suspend = false;
+	}
 	mutex_unlock(&nfc->dev_ref_mutex);
 	return 0;
 }
@@ -543,12 +580,26 @@ static int nfc_i2c_resume(struct device *dev)
 	mutex_lock(&nfc->dev_ref_mutex);
 	if (nfc->irq_wake_up && !disable_irq_wake(nfc->client->irq))
 		nfc->irq_wake_up = false;
+	if (device_may_wakeup(dev) && READ_ONCE(nfc->ven_high) &&
+	    !nfc->irq_high_at_suspend && nfc_irq_high(nfc) &&
+	    nfc_try_claim_pm_wake(nfc))
+		pm_wakeup_event(dev, WAKEUP_SRC_TIMEOUT_MS);
 	mutex_unlock(&nfc->dev_ref_mutex);
 	return 0;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(nfc_i2c_pm_ops, nfc_i2c_suspend,
-				nfc_i2c_resume);
+static void nfc_i2c_complete(struct device *dev)
+{
+	struct nfc_dev *nfc = dev_get_drvdata(dev);
+
+	nfc_set_pm_wake_window(nfc, false);
+	nfc->irq_high_at_suspend = false;
+}
+
+static const struct dev_pm_ops nfc_i2c_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(nfc_i2c_suspend, nfc_i2c_resume)
+	.complete = pm_sleep_ptr(nfc_i2c_complete),
+};
 
 static const struct of_device_id nfc_i2c_of_match[] = {
 	{ .compatible = "mediatek,nfc" },

@@ -197,6 +197,41 @@ static void case_psy_error(void)
 	assert(musb() == USB_ROLE_NONE);
 }
 
+static void case_dr_swap_psy_error(void)
+{
+	reset_world();
+	assert(boot(POWER_SUPPLY_USB_TYPE_UNKNOWN) == 0);
+	world_psy.fail = 1;
+	tcpm_role(USB_ROLE_DEVICE);
+	assert(musb() == USB_ROLE_NONE);
+	assert(world_edev.state[EXTCON_USB] == 0);
+
+	reset_world();
+	assert(boot(POWER_SUPPLY_USB_TYPE_UNKNOWN) == 0);
+	tcpm_role(USB_ROLE_HOST);
+	assert(musb() == USB_ROLE_HOST);
+	assert(world_edev.state[EXTCON_USB_HOST] == 1);
+	world_psy.fail = 1;
+	tcpm_role(USB_ROLE_DEVICE);
+	assert(musb() == USB_ROLE_NONE);
+	assert(world_edev.state[EXTCON_USB_HOST] == 0);
+	assert(world_edev.state[EXTCON_USB] == 0);
+	world_psy.fail = 0;
+	charger(POWER_SUPPLY_USB_TYPE_SDP);
+	assert(musb() == USB_ROLE_DEVICE);
+	assert(world_edev.state[EXTCON_USB] == 1);
+
+	reset_world();
+	assert(boot(POWER_SUPPLY_USB_TYPE_UNKNOWN) == 0);
+	tcpm_role(USB_ROLE_HOST);
+	assert(musb() == USB_ROLE_HOST);
+	world_psy.fail = 1;
+	tcpm_mode(TYPEC_MODE_AUDIO, NULL);
+	assert(musb() == USB_ROLE_NONE);
+	tcpm_role(USB_ROLE_DEVICE);
+	assert(musb() == USB_ROLE_NONE);
+}
+
 static void case_no_bypass(void)
 {
 	reset_world();
@@ -340,7 +375,8 @@ int main(int argc, char **argv)
 	} cases[] = {
 		{ "no-tcpm", case_no_tcpm }, { "pc", case_pc }, { "otg", case_otg }, { "dr-swap", case_dr_swap },
 		{ "audio", case_audio }, { "audio-late", case_audio_late }, { "psy-error", case_psy_error },
-		{ "no-bypass", case_no_bypass }, { "probe", case_probe }, { "fork-parity", case_fork_parity },
+		{ "dr-swap-psy-error", case_dr_swap_psy_error }, { "no-bypass", case_no_bypass },
+		{ "probe", case_probe }, { "fork-parity", case_fork_parity },
 	};
 	unsigned int i;
 

@@ -3381,7 +3381,7 @@ static int musb_bus_suspend(struct usb_hcd *hcd)
 			return ret;
 	}
 
-	if (!is_host_active(musb))
+	if (!is_host_active(musb) || !musb->power)
 		return 0;
 
 	switch (musb->xceiv->otg->state) {
@@ -3418,7 +3418,7 @@ static int musb_bus_resume(struct usb_hcd *hcd)
 {
 	struct musb *musb = hcd_to_musb(hcd);
 
-	if (!is_host_active(musb))
+	if (!is_host_active(musb) || !musb->power)
 		return 0;
 
 	usb_hal_dpidle_request(USB_DPIDLE_FORBIDDEN);

@@ -1701,6 +1701,7 @@ uint32_t nicActivateNetworkEx(IN struct ADAPTER *prAdapter,
 			    IN uint8_t ucBssIndex,
 			    IN uint8_t fgReset40mBw)
 {
+	uint32_t u4Status;
 	struct CMD_BSS_ACTIVATE_CTRL rCmdActivateCtrl;
 	struct BSS_INFO *prBssInfo;
 	/*	const UINT_8 aucZeroMacAddr[] = NULL_MAC_ADDR; */
@@ -1752,14 +1753,18 @@ uint32_t nicActivateNetworkEx(IN struct ADAPTER *prAdapter,
 	       prBssInfo->ucBMCWlanIndex, prBssInfo->eNetworkType);
 #endif
 
-	return wlanSendSetQueryCmd(prAdapter,
-				   CMD_ID_BSS_ACTIVATE_CTRL,
-				   TRUE,
-				   FALSE,
-				   FALSE,
-				   NULL, NULL,
-				   sizeof(struct CMD_BSS_ACTIVATE_CTRL),
-				   (uint8_t *)&rCmdActivateCtrl, NULL, 0);
+	u4Status = wlanSendSetQueryCmd(prAdapter,
+				       CMD_ID_BSS_ACTIVATE_CTRL,
+				       TRUE,
+				       FALSE,
+				       FALSE,
+				       NULL, NULL,
+				       sizeof(struct CMD_BSS_ACTIVATE_CTRL),
+				       (uint8_t *)&rCmdActivateCtrl, NULL, 0);
+#if CFG_ENABLE_WIFI_DIRECT_CFG_80211
+	wlanRefreshSuspendPacketFilter(prAdapter, prBssInfo);
+#endif
+	return u4Status;
 }
 
 uint32_t nicDeactivateNetwork(IN struct ADAPTER *prAdapter,
@@ -1855,6 +1860,9 @@ uint32_t nicDeactivateNetworkEx(IN struct ADAPTER *prAdapter,
 
 		cnmFreeWmmIndex(prAdapter, prBssInfo);
 	}
+#if CFG_ENABLE_WIFI_DIRECT_CFG_80211
+	wlanRefreshSuspendPacketFilter(prAdapter, prBssInfo);
+#endif
 	return u4Status;
 }
 

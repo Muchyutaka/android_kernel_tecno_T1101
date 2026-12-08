@@ -96,6 +96,8 @@ struct klog {
 	int notify_irq;
 
 	bool forward;
+
+	bool suppress;
 };
 
 struct ulog {
@@ -499,6 +501,23 @@ static void kprint_line(const char *logline)
 #endif
 }
 
+static const char * const klog_benign_probe[] = {
+	"load TA a23d6235-2700-5bfd-a7584a1a91429efb failed with 0xffff0008",
+	"internal_read_meta_file:1353: open ree file failed with 0xffff0008",
+};
+
+static bool klog_line_is_benign_probe(const char *line)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(klog_benign_probe); i++) {
+		if (strstr(line, klog_benign_probe[i]) != NULL)
+			return true;
+	}
+
+	return false;
+}
+
 static bool klog_forward_line(struct klog *klog, const char *line)
 {
 	const char *p;
@@ -511,10 +530,14 @@ static bool klog_forward_line(struct klog *klog, const char *line)
 				p = strchr(p, ' ');
 			klog->forward = p != NULL &&
 				strncmp(p + 1, "KERN:", 5) == 0;
+			klog->suppress = false;
 		}
 	}
 
-	return klog->forward && line[0] != '\0';
+	if (klog_line_is_benign_probe(line))
+		klog->suppress = true;
+
+	return klog->forward && line[0] != '\0' && !klog->suppress;
 }
 
 static void log_rb(struct klog *klog)
@@ -542,6 +565,7 @@ static void log_rb(struct klog *klog)
 			kprint_line("---- interrupted");
 			rseq = log_ctl->info.tee_read_seq =
 				wseq - klog->tee_rb_len;
+			klog->suppress = false;
 		}
 
 		k = rseq % klog->tee_rb_len;
@@ -570,6 +594,8 @@ static void log_rb(struct klog *klog)
 				|| (i != copy_len)) {
 			if (klog_forward_line(klog, line))
 				kprint_line(line);
+			if (i != copy_len)
+				klog->suppress = false;
 			p = line;
 			log_ctl->info.tee_read_seq = rseq;
 		}

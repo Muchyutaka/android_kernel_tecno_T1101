@@ -148,6 +148,195 @@ static void case_suspend_wakeup_after_freeze(void)
 	assert(sim.irq_wake_enable_calls == 1);
 }
 
+static void fire_irq(void)
+{
+	assert(nfc_irq_handler(g_client.irq, g_nfc) == IRQ_HANDLED);
+}
+
+static int pm_suspend_dev(void)
+{
+	assert(nfc_i2c_pm_ops.suspend != NULL);
+	return nfc_i2c_pm_ops.suspend(&g_client.dev);
+}
+
+static int pm_resume_dev(void)
+{
+	assert(nfc_i2c_pm_ops.resume != NULL);
+	return nfc_i2c_pm_ops.resume(&g_client.dev);
+}
+
+static void pm_complete_dev(void)
+{
+	assert(nfc_i2c_pm_ops.complete != NULL);
+	nfc_i2c_pm_ops.complete(&g_client.dev);
+}
+
+static void hook_fire_irq_and_assert_line(void)
+{
+	sim.irq_level = 1;
+	fire_irq();
+}
+
+static void case_awake_irq_no_wakelock(void)
+{
+	int i;
+
+	setup_device();
+	assert(nfc_ioctl(&g_filp, NFC_SET_PWR, NFC_POWER_ON) == 0);
+	assert(g_client.dev.wakeup);
+	assert(nfc_i2c_pm_ops.freeze == nfc_i2c_pm_ops.suspend);
+	assert(nfc_i2c_pm_ops.poweroff == nfc_i2c_pm_ops.suspend);
+	assert(nfc_i2c_pm_ops.thaw == nfc_i2c_pm_ops.resume);
+	assert(nfc_i2c_pm_ops.restore == nfc_i2c_pm_ops.resume);
+	assert(nfc_i2c_pm_ops.complete != NULL);
+	for (i = 0; i < 167; i++) {
+		nfc_enable_irq(g_nfc);
+		sim.irq_level = 1;
+		fire_irq();
+		sim.irq_level = 0;
+	}
+	assert(sim.wakeup_event_calls == 0);
+	assert(sim.wake_all_calls == 167);
+	assert(!g_nfc->irq_enabled);
+	assert(!g_nfc->pm_wake_window);
+}
+
+static void case_suspended_irq_takes_wakelock(void)
+{
+	setup_device();
+	assert(nfc_ioctl(&g_filp, NFC_SET_PWR, NFC_POWER_ON) == 0);
+	assert(pm_suspend_dev() == 0);
+	assert(g_nfc->pm_wake_window);
+	assert(sim.irq_wake_enable_calls == 1);
+	assert(sim.wakeup_event_calls == 0);
+
+	nfc_enable_irq(g_nfc);
+	sim.irq_level = 1;
+	fire_irq();
+	assert(sim.wakeup_event_calls == 1);
+	assert(sim.wakeup_event_ms == WAKEUP_SRC_TIMEOUT_MS);
+	assert(sim.wakeup_event_dev == &g_client.dev);
+	assert(sim.wake_all_calls == 1);
+	assert(!g_nfc->irq_enabled);
+}
+
+static void case_resume_boundary_wake(void)
+{
+	setup_device();
+	assert(nfc_ioctl(&g_filp, NFC_SET_PWR, NFC_POWER_ON) == 0);
+	assert(pm_suspend_dev() == 0);
+	assert(pm_resume_dev() == 0);
+	assert(!g_nfc->irq_wake_up);
+	assert(g_nfc->pm_wake_window);
+
+	nfc_enable_irq(g_nfc);
+	sim.irq_level = 1;
+	fire_irq();
+	assert(sim.wakeup_event_calls == 1);
+	assert(sim.wakeup_event_ms == WAKEUP_SRC_TIMEOUT_MS);
+
+	pm_complete_dev();
+	assert(!g_nfc->pm_wake_window);
+	nfc_enable_irq(g_nfc);
+	fire_irq();
+	assert(sim.wakeup_event_calls == 1);
+	assert(sim.wake_all_calls == 2);
+}
+
+static void case_suspend_stuck_irq_no_abort(void)
+{
+	u32 gpio_status = 0;
+
+	setup_device();
+	assert(nfc_ioctl(&g_filp, NFC_SET_PWR, NFC_POWER_ON) == 0);
+	nfc_enable_irq(g_nfc);
+	sim.irq_level = 1;
+	fire_irq();
+	assert(sim.wakeup_event_calls == 0);
+
+	assert(pm_suspend_dev() == 0);
+	assert(sim.wakeup_event_calls == 0);
+	assert(g_nfc->irq_high_at_suspend);
+	assert(g_nfc->irq_wake_up);
+
+	assert(pm_resume_dev() == 0);
+	assert(sim.wakeup_event_calls == 0);
+	pm_complete_dev();
+	assert(!g_nfc->irq_high_at_suspend);
+
+	sim.irq_level = 0;
+	assert(pm_suspend_dev() == 0);
+	sim.irq_level = -EIO;
+	assert(nfc_ioctl(&g_filp, NFC_GET_GPIO_STATUS,
+			 (unsigned long)&gpio_status) == 0);
+	assert((gpio_status & GPIO_STATUS_MASK) ==
+	       (GPIO_STATUS_INVALID & GPIO_STATUS_MASK));
+	assert(pm_resume_dev() == 0);
+	pm_complete_dev();
+	assert(sim.wakeup_event_calls == 0);
+
+	sim.irq_level = 0;
+	assert(nfc_ioctl(&g_filp, NFC_SET_PWR, NFC_POWER_OFF) == 0);
+	sim.irq_level = 1;
+	assert(pm_suspend_dev() == 0);
+	assert(!g_nfc->pm_wake_window);
+	assert(!g_nfc->irq_wake_up);
+	assert(pm_resume_dev() == 0);
+	pm_complete_dev();
+	assert(sim.wakeup_event_calls == 0);
+}
+
+static void case_s2idle_frozen_reader_wake(void)
+{
+	char buf[8];
+
+	setup_device();
+	assert(nfc_ioctl(&g_filp, NFC_SET_PWR, NFC_POWER_ON) == 0);
+	sim.wait_return_rc = -ERESTARTSYS;
+	assert(nfc_read(&g_filp, buf, sizeof(buf), NULL) == -ERESTARTSYS);
+	assert(!g_nfc->irq_enabled);
+	sim.irq_level = 0;
+
+	assert(pm_suspend_dev() == 0);
+	assert(g_nfc->pm_wake_window);
+	assert(!g_nfc->irq_high_at_suspend);
+	assert(sim.wakeup_event_calls == 0);
+
+	sim.irq_level = 1;
+	assert(pm_resume_dev() == 0);
+	assert(sim.wakeup_event_calls == 1);
+	assert(sim.wakeup_event_ms == WAKEUP_SRC_TIMEOUT_MS);
+	assert(sim.wakeup_event_dev == &g_client.dev);
+
+	nfc_enable_irq(g_nfc);
+	fire_irq();
+	assert(sim.wakeup_event_calls == 1);
+	pm_complete_dev();
+	assert(!g_nfc->pm_wake_window);
+}
+
+static void case_suspend_irq_race(void)
+{
+	setup_device();
+	assert(nfc_ioctl(&g_filp, NFC_SET_PWR, NFC_POWER_ON) == 0);
+	nfc_enable_irq(g_nfc);
+	sim.irq_level = 0;
+	sim.gpio_reads = 0;
+	sim.irq_hook_at_read = 1;
+	sim.irq_hook = hook_fire_irq_and_assert_line;
+	assert(pm_suspend_dev() == 0);
+	assert(sim.hook_wakeup_events == 1);
+	assert(sim.wakeup_event_calls == 1);
+	assert(sim.wakeup_event_ms == WAKEUP_SRC_TIMEOUT_MS);
+	assert(sim.wake_all_calls == 1);
+	assert(!g_nfc->irq_enabled);
+
+	sim.irq_hook = NULL;
+	assert(pm_resume_dev() == 0);
+	assert(sim.wakeup_event_calls == 1);
+	pm_complete_dev();
+}
+
 static void case_write_nack_retry(void)
 {
 	char msg[4] = { 0x20, 0x00, 0x01, 0x00 };
@@ -178,6 +367,18 @@ int main(int argc, char **argv)
 		case_suspend_wakeup_after_freeze();
 	else if (!strcmp(argv[1], "write-nack-retry"))
 		case_write_nack_retry();
+	else if (!strcmp(argv[1], "awake-irq-no-wakelock"))
+		case_awake_irq_no_wakelock();
+	else if (!strcmp(argv[1], "suspended-irq-takes-wakelock"))
+		case_suspended_irq_takes_wakelock();
+	else if (!strcmp(argv[1], "resume-boundary-wake"))
+		case_resume_boundary_wake();
+	else if (!strcmp(argv[1], "suspend-stuck-irq-no-abort"))
+		case_suspend_stuck_irq_no_abort();
+	else if (!strcmp(argv[1], "s2idle-frozen-reader-wake"))
+		case_s2idle_frozen_reader_wake();
+	else if (!strcmp(argv[1], "suspend-irq-race"))
+		case_suspend_irq_race();
 	else
 		return 2;
 	sim_reset();

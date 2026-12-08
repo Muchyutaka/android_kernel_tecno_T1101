@@ -8479,6 +8479,35 @@ wlanoidSetCurrentPacketFilter(IN struct ADAPTER *prAdapter,
 	}
 }				/* wlanoidSetCurrentPacketFilter */
 
+#if CFG_ENABLE_WIFI_DIRECT_CFG_80211
+uint32_t wlanSuspendMgmtFilterMask(struct ADAPTER *prAdapter)
+{
+	struct BSS_INFO *prBssInfo;
+	uint8_t ucBssIndex;
+
+	if (!prAdapter || !prAdapter->prGlueInfo ||
+	    !prAdapter->prGlueInfo->fgIsInSuspendMode)
+		return 0;
+
+	for (ucBssIndex = 0; ucBssIndex < prAdapter->ucHwBssIdNum &&
+	     ucBssIndex < ARRAY_SIZE(prAdapter->aprBssInfo); ucBssIndex++) {
+		prBssInfo = prAdapter->aprBssInfo[ucBssIndex];
+		if (prBssInfo && prBssInfo->fgIsInUse &&
+		    !IS_BSS_AIS(prBssInfo) && prBssInfo->fgIsNetActive)
+			return 0;
+	}
+
+	if (prAdapter->ucP2PDevBssIdx < ARRAY_SIZE(prAdapter->aprBssInfo)) {
+		prBssInfo = prAdapter->aprBssInfo[prAdapter->ucP2PDevBssIdx];
+		if (prBssInfo && prBssInfo->fgIsInUse &&
+		    prBssInfo->fgIsNetActive)
+			return 0;
+	}
+
+	return PARAM_PACKET_FILTER_ACTION_FRAME;
+}
+#endif
+
 uint32_t wlanoidSetPacketFilter(struct ADAPTER *prAdapter,
 				void *pvPacketFiltr,
 				u_int8_t fgIsOid, void *pvSetBuffer,
@@ -8500,6 +8529,10 @@ uint32_t wlanoidSetPacketFilter(struct ADAPTER *prAdapter,
 			(PARAM_PACKET_FILTER_MULTICAST);
 	}
 #endif
+#if CFG_ENABLE_WIFI_DIRECT_CFG_80211
+	prSetRxPacketFilter->u4RxPacketFilter &=
+		~wlanSuspendMgmtFilterMask(prAdapter);
+#endif
 	DBGLOG(OID, TRACE,
 	       "[MC debug] u4PacketFilter=%x, IsSuspend=%d\n",
 	       prSetRxPacketFilter->u4RxPacketFilter,
@@ -8515,6 +8548,25 @@ uint32_t wlanoidSetPacketFilter(struct ADAPTER *prAdapter,
 				   (uint8_t *)prSetRxPacketFilter,
 				   pvSetBuffer, u4SetBufferLen);
 }
+
+#if CFG_ENABLE_WIFI_DIRECT_CFG_80211
+void wlanRefreshSuspendPacketFilter(struct ADAPTER *prAdapter,
+				    struct BSS_INFO *prBssInfo)
+{
+	struct CMD_RX_PACKET_FILTER rSetRxPacketFilter;
+
+	if (!prAdapter || !prBssInfo || IS_BSS_AIS(prBssInfo) ||
+	    !prAdapter->prGlueInfo ||
+	    !prAdapter->prGlueInfo->fgIsInSuspendMode)
+		return;
+
+	kalMemZero(&rSetRxPacketFilter, sizeof(rSetRxPacketFilter));
+	rSetRxPacketFilter.u4RxPacketFilter = prAdapter->u4OsPacketFilter;
+	wlanoidSetPacketFilter(prAdapter, &rSetRxPacketFilter, FALSE,
+			       &prAdapter->u4OsPacketFilter,
+			       sizeof(prAdapter->u4OsPacketFilter));
+}
+#endif
 
 /*----------------------------------------------------------------------------*/
 /*!

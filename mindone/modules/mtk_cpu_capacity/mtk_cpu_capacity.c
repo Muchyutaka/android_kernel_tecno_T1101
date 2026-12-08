@@ -166,7 +166,7 @@ static int __init mtk_cpu_capacity_init(void)
 {
 	struct device_node *node;
 	void __iomem *base;
-	u32 csram, offset, thermal_offset;
+	u32 csram, offset;
 	int ret, i, cpu;
 
 	node = of_find_node_by_name(NULL, "eas_info");
@@ -174,8 +174,6 @@ static int __init mtk_cpu_capacity_init(void)
 		return -ENODEV;
 	ret = of_property_read_u32(node, "csram-base", &csram);
 	ret |= of_property_read_u32(node, "offs-cap", &offset);
-	ret |= of_property_read_u32_index(node, "offs-thermal-limit", 0,
-					  &thermal_offset);
 	of_node_put(node);
 	if (ret)
 		return -EINVAL;

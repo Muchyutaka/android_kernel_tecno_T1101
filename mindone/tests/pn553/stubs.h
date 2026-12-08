@@ -45,8 +45,14 @@ typedef void *fl_owner_t;
 #define MODULE_LICENSE(x)
 #define module_init(x)
 #define module_exit(x)
-#define DEFINE_SIMPLE_DEV_PM_OPS(name, s, r) const int name = 0
 #define pm_sleep_ptr(x) (x)
+#define SYSTEM_SLEEP_PM_OPS(suspend_fn, resume_fn) \
+	.suspend = pm_sleep_ptr(suspend_fn), \
+	.resume = pm_sleep_ptr(resume_fn), \
+	.freeze = pm_sleep_ptr(suspend_fn), \
+	.thaw = pm_sleep_ptr(resume_fn), \
+	.poweroff = pm_sleep_ptr(suspend_fn), \
+	.restore = pm_sleep_ptr(resume_fn),
 #define PROBE_PREFER_ASYNCHRONOUS 1
 #define GPIOF_IN 1
 #define DL_FLAG_AUTOREMOVE_CONSUMER 1
@@ -112,6 +118,15 @@ typedef struct { int locked; } spinlock_t;
 struct mutex { int locked; };
 typedef struct { int wake_count; } wait_queue_head_t;
 struct device_node { int dummy; };
+struct dev_pm_ops {
+	int (*suspend)(struct device *dev);
+	int (*resume)(struct device *dev);
+	int (*freeze)(struct device *dev);
+	int (*thaw)(struct device *dev);
+	int (*poweroff)(struct device *dev);
+	int (*restore)(struct device *dev);
+	void (*complete)(struct device *dev);
+};
 
 struct sim_state {
 	int irq_level;
@@ -132,7 +147,14 @@ struct sim_state {
 	int i2c_send_fail_first;
 	int wake_all_calls;
 	int wait_return_rc;
+	int wakeup_event_calls;
+	int wakeup_event_ms;
+	struct device *wakeup_event_dev;
+	int gpio_reads;
+	int irq_hook_at_read;
+	int hook_wakeup_events;
 	void (*wait_hook)(void);
+	void (*irq_hook)(void);
 	struct pinctrl_state st_ven_high;
 	struct pinctrl_state st_ven_low;
 	struct pinctrl_state st_dwl_high;
@@ -186,7 +208,18 @@ static void init_waitqueue_head(wait_queue_head_t *q) { q->wake_count = 0; }
 static void wake_up(wait_queue_head_t *q) { q->wake_count++; }
 static void wake_up_all(wait_queue_head_t *q) { q->wake_count++; sim.wake_all_calls++; }
 static void usleep_range(unsigned long a, unsigned long b) { (void)a; (void)b; }
-static int gpiod_get_value(struct gpio_desc *g) { (void)g; return sim.irq_level; }
+static int gpiod_get_value(struct gpio_desc *g)
+{
+	(void)g;
+	sim.gpio_reads++;
+	if (sim.irq_hook && sim.gpio_reads == sim.irq_hook_at_read) {
+		int before = sim.wakeup_event_calls;
+
+		sim.irq_hook();
+		sim.hook_wakeup_events = sim.wakeup_event_calls - before;
+	}
+	return sim.irq_level;
+}
 static int gpiod_to_irq(struct gpio_desc *g) { (void)g; return 42; }
 static void disable_irq_nosync(int irq) { (void)irq; sim.irq_disable_calls++; }
 static void enable_irq(int irq) { (void)irq; sim.irq_enable_calls++; }
@@ -194,7 +227,12 @@ static int enable_irq_wake(int irq) { (void)irq; sim.irq_wake_enable_calls++; re
 static int disable_irq_wake(int irq) { (void)irq; sim.irq_wake_disable_calls++; return 0; }
 static void device_init_wakeup(struct device *d, bool en) { d->wakeup = en; }
 static bool device_may_wakeup(struct device *d) { return d->wakeup; }
-static void pm_wakeup_event(struct device *d, unsigned int ms) { (void)d; (void)ms; }
+static void pm_wakeup_event(struct device *d, unsigned int ms)
+{
+	sim.wakeup_event_calls++;
+	sim.wakeup_event_ms = (int)ms;
+	sim.wakeup_event_dev = d;
+}
 static void i2c_set_clientdata(struct i2c_client *c, void *p) { c->dev.drvdata = p; }
 static void *i2c_get_clientdata(struct i2c_client *c) { return c->dev.drvdata; }
 static void *dev_get_drvdata(struct device *d) { return d->drvdata; }

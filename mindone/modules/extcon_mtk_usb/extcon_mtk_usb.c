@@ -119,7 +119,7 @@ static int mtk_usb_extcon_desired_role(struct mtk_extcon_info *extcon,
 	}
 	data = mtk_usb_extcon_data_port(extcon);
 	if (data < 0) {
-		if (extcon->role == USB_ROLE_HOST && port_role == USB_ROLE_NONE) {
+		if (extcon->role == USB_ROLE_HOST) {
 			*role = USB_ROLE_NONE;
 			return 0;
 		}

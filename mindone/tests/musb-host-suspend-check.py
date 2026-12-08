@@ -17,6 +17,9 @@ CASES = (
     'uwk-v2-disable-clears-cd',
     'port-suspend-no-spin',
     'bus-suspend-already-suspended',
+    'port-suspend-unpowered',
+    'port-reset-unpowered',
+    'bus-suspend-and-hub-unpowered',
 )
 FLAGS = ['cc', '-std=gnu11', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
          '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-Wno-sign-compare', '-Wno-missing-field-initializers',
@@ -35,15 +38,17 @@ def extract_unit(core, virthub, host):
     t_start = core.index('static void mt_usb_try_idle(struct musb *musb, unsigned long timeout)')
     t_end = core.index('#endif\n\nstatic void __iomem *infra_mbist;')
     p_start = virthub.index('int musb_port_suspend(struct musb *musb, bool do_suspend)')
-    p_end = virthub.index('static void musb_port_reset(struct musb *musb, bool do_reset)')
+    p_end = virthub.index('void musb_root_disconnect(struct musb *musb)')
+    h_start = virthub.index('int musb_hub_control(struct usb_hcd *hcd,')
     b_start = host.index('static int musb_bus_suspend(struct usb_hcd *hcd)')
-    b_end = host.index('static int musb_bus_resume(struct usb_hcd *hcd)')
+    b_end = host.index('const struct hc_driver musb_hc_driver = {')
     return '\n'.join([
         '#include "stubs.h"',
         core[s_start:s_end],
         core[w_start:w_end],
         core[t_start:t_end],
         'static ' + virthub[p_start:p_end],
+        'static ' + virthub[h_start:],
         host[b_start:b_end],
         '#include "cases.c"',
     ]) + '\n'
@@ -107,6 +112,33 @@ def main():
             ('drop-bus-suspend-skip', 'host',
              'if (!(musb->port1_status & USB_PORT_STAT_SUSPEND) ||\n\t    musb->xceiv->otg->state != OTG_STATE_A_SUSPEND) {',
              'if (1) {'),
+            ('drop-port-suspend-power-guard', 'virthub',
+             'if (!is_host_active(musb) || !musb->power)\n\t\treturn 0;',
+             'if (!is_host_active(musb))\n\t\treturn 0;'),
+            ('drop-port-reset-power-guard', 'virthub',
+             'if (!is_host_active(musb) || !musb->power) {\n\t\tmusb->port1_status &= ~USB_PORT_STAT_RESET;\n\t\treturn;\n\t}',
+             'if (!is_host_active(musb)) {\n\t\tmusb->port1_status &= ~USB_PORT_STAT_RESET;\n\t\treturn;\n\t}'),
+            ('drop-port-reset-status-clear', 'virthub',
+             'if (!is_host_active(musb) || !musb->power) {\n\t\tmusb->port1_status &= ~USB_PORT_STAT_RESET;\n\t\treturn;\n\t}',
+             'if (!is_host_active(musb) || !musb->power)\n\t\treturn;'),
+            ('port-suspend-guards-is-active', 'virthub',
+             'if (!is_host_active(musb) || !musb->power)\n\t\treturn 0;',
+             'if (!is_host_active(musb) || !musb->is_active)\n\t\treturn 0;'),
+            ('port-reset-clears-too-much', 'virthub',
+             'if (!is_host_active(musb) || !musb->power) {\n\t\tmusb->port1_status &= ~USB_PORT_STAT_RESET;',
+             'if (!is_host_active(musb) || !musb->power) {\n\t\tmusb->port1_status = 0;'),
+            ('drop-bus-suspend-power-guard', 'host',
+             'if (!is_host_active(musb) || !musb->power)\n\t\treturn 0;\n\n\tswitch (musb->xceiv->otg->state)',
+             'if (!is_host_active(musb))\n\t\treturn 0;\n\n\tswitch (musb->xceiv->otg->state)'),
+            ('drop-bus-resume-power-guard', 'host',
+             'if (!is_host_active(musb) || !musb->power)\n\t\treturn 0;\n\n\tusb_hal_dpidle_request(USB_DPIDLE_FORBIDDEN);',
+             'if (!is_host_active(musb))\n\t\treturn 0;\n\n\tusb_hal_dpidle_request(USB_DPIDLE_FORBIDDEN);'),
+            ('drop-setport-reset-power-guard', 'virthub',
+             '\t\tcase USB_PORT_FEAT_RESET:\n\t\t\tif (!is_host_active(musb) || !musb->power) {\n\t\t\t\tmusb->port1_status &= ~USB_PORT_STAT_RESET;\n\t\t\t\tgoto error;\n\t\t\t}',
+             '\t\tcase USB_PORT_FEAT_RESET:'),
+            ('drop-setport-suspend-power-guard', 'virthub',
+             '\t\tcase USB_PORT_FEAT_SUSPEND:\n\t\t\tif (!is_host_active(musb) || !musb->power)\n\t\t\t\tgoto error;',
+             '\t\tcase USB_PORT_FEAT_SUSPEND:'),
         )
         for name, target, before, after in mutants:
             mc, mv, mh = core, virthub, host

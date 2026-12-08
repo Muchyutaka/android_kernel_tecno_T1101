@@ -19,6 +19,12 @@ CASES = (
     'release-lowers-ven',
     'suspend-wakeup-after-freeze',
     'write-nack-retry',
+    'awake-irq-no-wakelock',
+    'suspended-irq-takes-wakelock',
+    'resume-boundary-wake',
+    'suspend-stuck-irq-no-abort',
+    's2idle-frozen-reader-wake',
+    'suspend-irq-race',
 )
 FLAGS = ['cc', '-std=gnu11', '-g', '-Wall', '-Wextra', '-Werror',
          '-Wno-unused-function', '-Wno-unused-parameter',
@@ -79,11 +85,47 @@ def main():
              'nfc_set_ven(nfc, false);\n\t\tnfc->ven_on_by_nfc = false;\n\t\twake_up_all(&nfc->read_wq);\n\t}',
              'nfc->ven_on_by_nfc = false;\n\t\twake_up_all(&nfc->read_wq);\n\t}'),
             ('suspend-gate-on-irq-enabled',
-             'if (device_may_wakeup(dev) && READ_ONCE(nfc->ven_high) &&',
-             'if (device_may_wakeup(dev) && nfc->irq_enabled &&'),
+             'if (device_may_wakeup(dev) && READ_ONCE(nfc->ven_high)) {',
+             'if (device_may_wakeup(dev) && nfc->irq_enabled) {'),
             ('drop-irqf-no-autoen',
              'IRQF_TRIGGER_HIGH | IRQF_NO_AUTOEN,',
              'IRQF_TRIGGER_HIGH,'),
+            ('wakelock-on-every-irq',
+             'if (device_may_wakeup(&nfc->client->dev) && nfc_try_claim_pm_wake(nfc))',
+             'if (device_may_wakeup(&nfc->client->dev))'),
+            ('window-never-opens',
+             '\t\tnfc_set_pm_wake_window(nfc, true);\n\t\tnfc->irq_high_at_suspend = nfc_irq_high(nfc);',
+             '\t\tnfc_set_pm_wake_window(nfc, false);\n\t\tnfc->irq_high_at_suspend = nfc_irq_high(nfc);'),
+            ('window-closes-in-resume',
+             '\tif (nfc->irq_wake_up && !disable_irq_wake(nfc->client->irq))\n\t\tnfc->irq_wake_up = false;\n',
+             '\tif (nfc->irq_wake_up && !disable_irq_wake(nfc->client->irq))\n\t\tnfc->irq_wake_up = false;\n'
+             '\tnfc_set_pm_wake_window(nfc, false);\n'),
+            ('window-never-closes',
+             '\tnfc_set_pm_wake_window(nfc, false);\n\tnfc->irq_high_at_suspend = false;\n}',
+             '\tnfc->irq_high_at_suspend = false;\n}'),
+            ('drop-resume-s2idle-claim',
+             '\tif (device_may_wakeup(dev) && READ_ONCE(nfc->ven_high) &&\n'
+             '\t    !nfc->irq_high_at_suspend && nfc_irq_high(nfc) &&\n'
+             '\t    nfc_try_claim_pm_wake(nfc))\n'
+             '\t\tpm_wakeup_event(dev, WAKEUP_SRC_TIMEOUT_MS);\n',
+             ''),
+            ('drop-stuck-irq-guard',
+             '\t    !nfc->irq_high_at_suspend && nfc_irq_high(nfc) &&\n',
+             '\t    nfc_irq_high(nfc) &&\n'),
+            ('treat-negative-gpio-as-high',
+             'static bool nfc_irq_high(struct nfc_dev *nfc)\n{\n\treturn nfc_irq_level(nfc) > 0;\n}',
+             'static bool nfc_irq_high(struct nfc_dev *nfc)\n{\n\treturn nfc_irq_level(nfc) != 0;\n}'),
+            ('allow-double-claim',
+             '\tclaim = nfc->pm_wake_window && !nfc->pm_wake_claimed;',
+             '\tclaim = nfc->pm_wake_window;'),
+            ('open-window-after-sampling-line',
+             '\t\tnfc_set_pm_wake_window(nfc, true);\n'
+             '\t\tnfc->irq_high_at_suspend = nfc_irq_high(nfc);\n',
+             '\t\tnfc->irq_high_at_suspend = nfc_irq_high(nfc);\n'
+             '\t\tnfc_set_pm_wake_window(nfc, true);\n'),
+            ('drop-complete-callback',
+             '\t.complete = pm_sleep_ptr(nfc_i2c_complete),\n',
+             ''),
         )
         for name, before, after in mutants:
             if source.count(before) != 1:

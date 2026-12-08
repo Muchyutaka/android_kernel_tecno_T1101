@@ -1226,15 +1226,20 @@ static int mt6789_mt6366_dev_probe(struct platform_device *pdev)
 		if (!strcmp(dai_link->name, "Speaker Codec")) {
 //prize add by lipengpeng 20220615 start 
 #if !IS_ENABLED(CONFIG_SND_SOC_AW8839X)
-			ret = snd_soc_of_get_dai_link_codecs(
-						&pdev->dev, spk_node, dai_link);
-			if (ret < 0) {
-				dev_err(&pdev->dev,
-					"Speaker Codec get_dai_link fail: %d\n", ret);
-				dev_notice(&pdev->dev,
-					"MINDONE: amplifier unavailable (%d), using stub\n", ret);
+			if (!of_property_present(spk_node, "sound-dai")) {
 				dai_link->codecs = mindone_dummy_codec;
 				dai_link->num_codecs = ARRAY_SIZE(mindone_dummy_codec);
+			} else {
+				ret = snd_soc_of_get_dai_link_codecs(
+						&pdev->dev, spk_node, dai_link);
+				if (ret < 0) {
+					dev_err(&pdev->dev,
+						"Speaker Codec get_dai_link fail: %d\n", ret);
+					dev_notice(&pdev->dev,
+						"MINDONE: amplifier unavailable (%d), using stub\n", ret);
+					dai_link->codecs = mindone_dummy_codec;
+					dai_link->num_codecs = ARRAY_SIZE(mindone_dummy_codec);
+				}
 			}
 #else
 			dai_link->codecs = awinic_codecs;
@@ -1251,15 +1256,20 @@ static int mt6789_mt6366_dev_probe(struct platform_device *pdev)
 			dai_link->num_codecs=2; //prize add by lipengpeng 20220615 start
 #endif
 #else
-			ret = snd_soc_of_get_dai_link_codecs(
-						&pdev->dev, spk_node, dai_link);
-			if (ret < 0) {
-				dev_err(&pdev->dev,
-					"Speaker Codec Ref get_dai_link fail: %d\n", ret);
-				dev_notice(&pdev->dev,
-					"MINDONE: amplifier unavailable (%d), using stub\n", ret);
+			if (!of_property_present(spk_node, "sound-dai")) {
 				dai_link->codecs = mindone_dummy_codec;
 				dai_link->num_codecs = ARRAY_SIZE(mindone_dummy_codec);
+			} else {
+				ret = snd_soc_of_get_dai_link_codecs(
+						&pdev->dev, spk_node, dai_link);
+				if (ret < 0) {
+					dev_err(&pdev->dev,
+						"Speaker Codec Ref get_dai_link fail: %d\n", ret);
+					dev_notice(&pdev->dev,
+						"MINDONE: amplifier unavailable (%d), using stub\n", ret);
+					dai_link->codecs = mindone_dummy_codec;
+					dai_link->num_codecs = ARRAY_SIZE(mindone_dummy_codec);
+				}
 			}
 #endif
 //prize add by lipengpeng 20220615 end

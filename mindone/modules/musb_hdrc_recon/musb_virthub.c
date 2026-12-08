@@ -43,7 +43,7 @@ int musb_port_suspend(struct musb *musb, bool do_suspend)
 	u8 power;
 	void __iomem *mbase = musb->mregs;
 
-	if (!is_host_active(musb))
+	if (!is_host_active(musb) || !musb->power)
 		return 0;
 
 	DBG(0, "%s\n", do_suspend ? "suspend" : "resume");
@@ -120,8 +120,10 @@ static void musb_port_reset(struct musb *musb, bool do_reset)
 		return;
 	}
 
-	if (!is_host_active(musb))
+	if (!is_host_active(musb) || !musb->power) {
+		musb->port1_status &= ~USB_PORT_STAT_RESET;
 		return;
+	}
 
 	/* NOTE:  caller guarantees it will turn off the reset when
 	 * the appropriate amount of time has passed
@@ -399,9 +401,15 @@ int musb_hub_control(struct usb_hcd *hcd,
 			/* musb_start(musb); */
 			break;
 		case USB_PORT_FEAT_RESET:
+			if (!is_host_active(musb) || !musb->power) {
+				musb->port1_status &= ~USB_PORT_STAT_RESET;
+				goto error;
+			}
 			musb_port_reset(musb, true);
 			break;
 		case USB_PORT_FEAT_SUSPEND:
+			if (!is_host_active(musb) || !musb->power)
+				goto error;
 			musb_port_suspend(musb, true);
 			break;
 		case USB_PORT_FEAT_TEST:
