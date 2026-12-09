@@ -25,13 +25,12 @@ def main():
     function, define, structure, replace_one = [helpers[n] for n in ("function", "define", "structure", "replace_one")]
     source, stubs, cases = [p.read_text() for p in paths[:3]]
     source = source.replace("__maybe_unused ", "")
-    baseline = subprocess.run(["git", "show", "HEAD:" + relative], cwd=tree, check=True,
-                              capture_output=True, text=True, timeout=30).stdout.replace("__maybe_unused ", "")
-    expected = function(baseline, "dlpt_resume").replace(
-        "\tmutex_unlock(&dlpt.notify_lock);\n\tupdate_dlpt_imix_r();",
-        "\tupdate_dlpt_imix_r();\n\tmutex_unlock(&dlpt.notify_lock);")
-    if function(source, "dlpt_resume") != expected:
-        raise ValueError("Resume changed beyond moving the unconditional read under the cache lock")
+    resume = function(source, "dlpt_resume")
+    if ("\tmutex_lock(&dlpt.notify_lock);\n"
+        "\tdlpt.suspend_flag = false;\n"
+        "\tretry_dlpt_imix_r();\n"
+        "\tmutex_unlock(&dlpt.notify_lock);\n") not in resume:
+        raise ValueError("Resume must throttle imix_r retry under the cache lock")
     if "kthread_run(dlpt_notify_handler," not in function(source, "dlpt_notify_init"):
         raise ValueError("Periodic handler is no longer launched as a kthread")
     symbols = ("update_dlpt_imix_r", "retry_dlpt_imix_r", "dlpt_notify_handler", "dlpt_timer_func", "dlpt_resume")
@@ -43,6 +42,9 @@ def main():
         ("accept_zero", "update_dlpt_imix_r", "ret < 0 || imix_r <= 0", "ret < 0 || imix_r < 0"),
         ("log_every_failure", "update_dlpt_imix_r", "pr_notice_once(", "pr_notice("),
         ("retry_on_charger", "dlpt_notify_handler", "if (!dlpt_get_rgs_chrdet())\n\t\t\tretry_dlpt_imix_r();", "retry_dlpt_imix_r();"),
+        ("unconditional_resume_read", "dlpt_resume", "retry_dlpt_imix_r();", "update_dlpt_imix_r();"),
+        ("resume_unlocked_read", "dlpt_resume", "\tretry_dlpt_imix_r();\n\tmutex_unlock(&dlpt.notify_lock);",
+         "\tmutex_unlock(&dlpt.notify_lock);\n\tretry_dlpt_imix_r();"),
     ]
     variants = [("actual", source)] + [(n, replace_one(source, f, old, new)) for n, f, old, new in mutations]
     results = []

@@ -121,22 +121,33 @@ static void resume_and_context(void)
 	CHECK(dlpt_resume(NULL) == 0);
 	CHECK(!dlpt.suspend_flag && reads == 1 && dlpt.imix_r == 117 && wakes == 2);
 	CHECK(!dlpt.notify_lock.held);
-	dlpt.imix_r_retry_pending = true;
-	dlpt.imix_r_retry_at = jiffies + DLPT_IMIX_R_RETRY_INTERVAL;
 	read_value = 130;
 	CHECK(dlpt_resume(NULL) == 0);
-	CHECK(reads == 2 && dlpt.imix_r == 130);
-	read_ret = -ENODATA;
-	read_value = 999;
+	CHECK(reads == 1 && dlpt.imix_r == 117 && wakes == 3);
+	jiffies += DLPT_IMIX_R_RETRY_INTERVAL;
 	CHECK(dlpt_resume(NULL) == 0);
-	CHECK(reads == 3 && dlpt.imix_r == 130 && notices == 1);
+	CHECK(reads == 1 && dlpt.imix_r == 117 && wakes == 4);
 	reset();
 	read_ret = -ENODATA;
+	read_value = 999;
 	tick();
+	CHECK(reads == 1 && dlpt.imix_r == 0 && notices == 1);
 	read_ret = 0;
+	read_value = 130;
 	CHECK(dlpt_resume(NULL) == 0);
-	CHECK(reads == 2 && dlpt.imix_r == 117);
-	puts("PASS timer only wakes, suspend skips, resume unconditionally reads under mutex");
+	CHECK(reads == 1 && dlpt.imix_r == 0 && wakes == 1);
+	jiffies += DLPT_IMIX_R_RETRY_INTERVAL - 1;
+	CHECK(dlpt_resume(NULL) == 0);
+	CHECK(reads == 1 && dlpt.imix_r == 0 && wakes == 2);
+	jiffies++;
+	CHECK(dlpt_resume(NULL) == 0);
+	CHECK(reads == 2 && dlpt.imix_r == 130 && wakes == 3);
+	read_ret = -ENODATA;
+	read_value = 999;
+	jiffies += DLPT_IMIX_R_RETRY_INTERVAL;
+	CHECK(dlpt_resume(NULL) == 0);
+	CHECK(reads == 2 && dlpt.imix_r == 130 && notices == 1);
+	puts("PASS timer only wakes, suspend skips, resume throttles imix_r retry under mutex");
 }
 
 int main(void)
