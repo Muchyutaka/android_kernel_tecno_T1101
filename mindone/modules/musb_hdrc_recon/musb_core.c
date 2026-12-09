@@ -135,7 +135,7 @@ EXPORT_SYMBOL(musb_debug);
 unsigned int musb_debug_limit = 1;
 EXPORT_SYMBOL(musb_debug_limit);
 
-unsigned int musb_uart_debug = 1;
+unsigned int musb_uart_debug;
 EXPORT_SYMBOL(musb_uart_debug);
 
 struct mt_usb_glue *glue;
@@ -154,6 +154,8 @@ bool polling_vbus;
 module_param_named(debug, musb_debug, uint, 0644);
 MODULE_PARM_DESC(debug, "Debug message level. Default = 0");
 module_param_named(debug_limit, musb_debug_limit, uint, 0644);
+module_param_named(uart_debug, musb_uart_debug, uint, 0644);
+MODULE_PARM_DESC(uart_debug, "Emit DBG() at notice level instead of debug. Default = 0");
 
 #define TA_WAIT_BCON(m) max_t(int, (m)->a_wait_bcon, OTG_TIME_A_WAIT_BCON)
 
@@ -891,7 +893,7 @@ static irqreturn_t musb_stage0_irq(struct musb *musb, u8 int_usb, u8 devctl)
 		/* go through A_WAIT_VFALL then start a new session */
 		if (!ignore) {
 			musb_platform_set_vbus(musb, 0);
-			DBG(0, "too many VBUS error, turn it off!\n");
+			WARNING("too many VBUS error, turn it off!\n");
 		}
 		handled = IRQ_HANDLED;
 	}
@@ -1287,7 +1289,7 @@ void musb_start(struct musb *musb)
 		while (!musb_platform_get_vbus_status(musb)) {
 			mdelay(100);
 			if (vbusdet_retry-- <= 1) {
-				DBG(0, "VBUS detection fail!\n");
+				WARNING("VBUS detection fail!\n");
 				break;
 			}
 		}
@@ -2577,7 +2579,7 @@ int musb_init_controller(struct device *dev, int nIrq, void __iomem *ctrl)
 #endif
 	if (request_threaded_irq(musb->nIrq, NULL, musb->isr
 			, IRQF_ONESHOT, dev_name(dev), musb)) {
-		DBG(0, "request_irq %d failed!\n", musb->nIrq);
+		ERR("request_irq %d failed!\n", musb->nIrq);
 		status = -ENODEV;
 		goto fail3;
 	}
@@ -2640,7 +2642,7 @@ int musb_init_controller(struct device *dev, int nIrq, void __iomem *ctrl)
 	 */
 	status = mt_usb_otg_switch_init(glue);
 	if (status < 0) {
-		DBG(0, "failed to initialize switch\n");
+		ERR("failed to initialize switch\n");
 		goto fail3;
 	}
 #else
@@ -2684,7 +2686,7 @@ fail2:
 	musb_platform_exit(musb);
 
 fail1:
-	DBG(0, "musb_init_controller failed with status %d\n", status);
+	ERR("musb_init_controller failed with status %d\n", status);
 
 	musb_free(musb);
 
@@ -3903,7 +3905,7 @@ static int mt_usb_wakeup_init(struct musb *musb)
 	node = musb->glue->dev->of_node;
 
 	if (!node) {
-		DBG(0, "map node failed\n");
+		ERR("map node failed\n");
 		return -ENODEV;
 	}
 
@@ -3932,7 +3934,7 @@ static int mt_usb_wakeup_init(struct musb *musb)
 	pericfg = syscon_regmap_lookup_by_phandle(node,
 					"pericfg");
 	if (IS_ERR(pericfg)) {
-		DBG(0, "fail to get pericfg regs\n");
+		ERR("fail to get pericfg regs\n");
 		pericfg = NULL;
 	}
 
@@ -3940,7 +3942,7 @@ static int mt_usb_wakeup_init(struct musb *musb)
 					"infracg");
 
 	if (IS_ERR(infracg)) {
-		DBG(0, "fail to get infracg regs\n");
+		ERR("fail to get infracg regs\n");
 		infracg = NULL;
 	}
 
@@ -4051,29 +4053,29 @@ bool usb_prepare_clock(bool enable)
 			IS_ERR(glue->dma_clk) ||
 			IS_ERR(glue->phy_clk) ||
 			IS_ERR(glue->mcu_clk)) {
-		DBG(0, "clk not ready\n");
+		ERR("clk not ready\n");
 		mutex_unlock(&prepare_lock);
 		return 0;
 	}
 
 	if (enable) {
 		if (clk_prepare(glue->sys_clk))
-			DBG(0, "musb sys_clk prepare fail\n");
+			ERR("musb sys_clk prepare fail\n");
 
 		if (clk_prepare(glue->ref_clk))
-			DBG(0, "musb ref_clk prepare fail\n");
+			ERR("musb ref_clk prepare fail\n");
 
 		if (clk_prepare(glue->src_clk))
-			DBG(0, "musb src_clk prepare fail\n");
+			ERR("musb src_clk prepare fail\n");
 
 		if (clk_prepare(glue->dma_clk))
-			DBG(0, "musb dma_clk prepare fail\n");
+			ERR("musb dma_clk prepare fail\n");
 
 		if (clk_prepare(glue->phy_clk))
-			DBG(0, "musb phy_clk prepare fail\n");
+			ERR("musb phy_clk prepare fail\n");
 
 		if (clk_prepare(glue->mcu_clk))
-			DBG(0, "musb mcu_clk prepare fail\n");
+			ERR("musb mcu_clk prepare fail\n");
 
 		atomic_inc(&clk_prepare_cnt);
 	} else {
@@ -4095,7 +4097,7 @@ bool usb_prepare_clock(bool enable)
 #if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
 	if (atomic_read(&clk_prepare_cnt) < 0)
 		/* aee_kernel_warning("usb20", "usb clock prepare_cnt error\n"); */
-		DBG(0, "usb clock prepare_cnt error\n");
+		ERR("usb clock prepare_cnt error\n");
 #endif
 
 	return 1;
@@ -4125,25 +4127,25 @@ int usb_enable_clock(bool enable)
 
 	if (enable && count == 0) {
 		if (clk_enable(glue->sys_clk)) {
-			DBG(0, "musb sys_clk enable fail\n");
+			ERR("musb sys_clk enable fail\n");
 			goto exit;
 		}
 
 		if (clk_enable(glue->ref_clk)) {
-			DBG(0, "musb ref_clk enable fail\n");
+			ERR("musb ref_clk enable fail\n");
 			clk_disable(glue->sys_clk);
 			goto exit;
 		}
 
 		if (clk_enable(glue->src_clk)) {
-			DBG(0, "musb src_clk enable fail\n");
+			ERR("musb src_clk enable fail\n");
 			clk_disable(glue->sys_clk);
 			clk_disable(glue->ref_clk);
 			goto exit;
 		}
 
 		if (clk_enable(glue->dma_clk)) {
-			DBG(0, "musb dma_clk enable fail\n");
+			ERR("musb dma_clk enable fail\n");
 			clk_disable(glue->sys_clk);
 			clk_disable(glue->ref_clk);
 			clk_disable(glue->src_clk);
@@ -4151,7 +4153,7 @@ int usb_enable_clock(bool enable)
 		}
 
 		if (clk_enable(glue->phy_clk)) {
-			DBG(0, "musb phy_clk enable fail\n");
+			ERR("musb phy_clk enable fail\n");
 			clk_disable(glue->sys_clk);
 			clk_disable(glue->ref_clk);
 			clk_disable(glue->src_clk);
@@ -4160,7 +4162,7 @@ int usb_enable_clock(bool enable)
 		}
 
 		if (clk_enable(glue->mcu_clk)) {
-			DBG(0, "musb mcu_clk enable fail\n");
+			ERR("musb mcu_clk enable fail\n");
 			clk_disable(glue->sys_clk);
 			clk_disable(glue->ref_clk);
 			clk_disable(glue->src_clk);
@@ -4327,13 +4329,13 @@ static int usb_sram_init(void)
 	node = of_find_compatible_node(NULL, NULL,
 					"mediatek,infra_mbist");
 	if (!node) {
-		DBG(0, "infra_mbist map node failed\n");
+		ERR("infra_mbist map node failed\n");
 		return -1;
 	}
 
 	infra_mbist = of_iomap(node, 0);
 	if (!infra_mbist) {
-		DBG(0, "iomap infra_mbist failed\n");
+		ERR("iomap infra_mbist failed\n");
 		return -1;
 	}
 
@@ -5060,7 +5062,7 @@ static int mt_usb_init(struct musb *musb)
 err_phy_power_on:
 	phy_exit(glue->phy);
 err_phy_init:
-	DBG(0, "%s error\n", __func__);
+	WARNING("%s error\n", __func__);
 	return ret;
 }
 
@@ -5186,7 +5188,7 @@ static int musb_probe(struct platform_device *pdev)
 		/* dev_notice(&pdev->dev,
 		 * "failed to allocate musb hdrc config\n");
 		 */
-		DBG(0, "%s failed to allocate musb hdrc config\n", __func__);
+		ERR("%s failed to allocate musb hdrc config\n", __func__);
 		goto err2;
 	}
 
@@ -5327,7 +5329,7 @@ skip_irq_fix:
 	}
 
 	if (init_sysfs(&pdev->dev)) {
-		DBG(0, "failed to init_sysfs\n");
+		ERR("failed to init_sysfs\n");
 		goto err2;
 	}
 

@@ -1574,8 +1574,8 @@ static int auxadc_cali_imix_r(struct mt635x_auxadc_device *adc_dev)
 	if (checked)
 		pre_uisoc = cur_uisoc;
 	imix_r_avg = imix_r_avg / IMIX_R_CALI_CNT;
-	pr_info("[%s] %d,%d,ravg:%d\n",
-		__func__, rac_val[0], rac_val[1], imix_r_avg);
+	pr_debug("[%s] %d,%d,ravg:%d\n",
+		 __func__, rac_val[0], rac_val[1], imix_r_avg);
 
 	if (imix_r_avg > IMIX_R_MIN_MOHM)
 		adc_dev->imix_r = imix_r_avg;

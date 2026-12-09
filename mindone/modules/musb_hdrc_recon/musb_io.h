@@ -39,7 +39,8 @@ static inline u16 musb_readw(const void __iomem *addr, unsigned int offset)
 		if (usb_enable_clock(true) < 0) {
 			WARN_ON_ONCE(1);
 			spin_unlock_irqrestore(&usb_io_lock, flags);
-			DBG(0, "[MUSB]: clk enable fail, reject access register\n");
+			pr_notice_ratelimited("[MUSB]%s %d: clk enable fail, reject access register\n",
+					      __func__, __LINE__);
 			return -EINVAL;
 		}
 		DBG(1, "[MUSB]:access %s function when usb clock is off 0x%X\n",
@@ -75,7 +76,8 @@ static inline u32
 		if (usb_enable_clock(true) < 0) {
 			WARN_ON_ONCE(1);
 			spin_unlock_irqrestore(&usb_io_lock, flags);
-			DBG(0, "[MUSB]: clk enable fail, reject access register\n");
+			pr_notice_ratelimited("[MUSB]%s %d: clk enable fail, reject access register\n",
+					      __func__, __LINE__);
 			return -EINVAL;
 		}
 		DBG(1, "[MUSB]:access %s function when usb clock is off 0x%X\n",
@@ -111,7 +113,8 @@ static inline void
 		if (usb_enable_clock(true) < 0) {
 			WARN_ON_ONCE(1);
 			spin_unlock_irqrestore(&usb_io_lock, flags);
-			DBG(0, "[MUSB]: clk enable fail, reject access register\n");
+			pr_notice_ratelimited("[MUSB]%s %d: clk enable fail, reject access register\n",
+					      __func__, __LINE__);
 			return;
 		}
 		DBG(1, "[MUSB]:access %s function when usb clock is off 0x%X\n",
@@ -145,7 +148,8 @@ static inline void
 		if (usb_enable_clock(true) < 0) {
 			WARN_ON_ONCE(1);
 			spin_unlock_irqrestore(&usb_io_lock, flags);
-			DBG(0, "[MUSB]: clk enable fail, reject access register\n");
+			pr_notice_ratelimited("[MUSB]%s %d: clk enable fail, reject access register\n",
+					      __func__, __LINE__);
 			return;
 		}
 		DBG(1, "[MUSB]:access %s function when usb clock is off 0x%X\n",
@@ -179,7 +183,8 @@ static inline u8 musb_readb(const void __iomem *addr, unsigned int offset)
 		if (usb_enable_clock(true) < 0) {
 			WARN_ON_ONCE(1);
 			spin_unlock_irqrestore(&usb_io_lock, flags);
-			DBG(0, "[MUSB]: clk enable fail, reject access register\n");
+			pr_notice_ratelimited("[MUSB]%s %d: clk enable fail, reject access register\n",
+					      __func__, __LINE__);
 			return -EINVAL;
 		}
 		DBG(1, "[MUSB]:access %s function when usb clock is off 0x%X\n",
@@ -214,7 +219,8 @@ static inline void musb_writeb
 		if (usb_enable_clock(true) < 0) {
 			WARN_ON_ONCE(1);
 			spin_unlock_irqrestore(&usb_io_lock, flags);
-			DBG(0, "[MUSB]: clk enable fail, reject access register\n");
+			pr_notice_ratelimited("[MUSB]%s %d: clk enable fail, reject access register\n",
+					      __func__, __LINE__);
 			return;
 		}
 		DBG(1, "[MUSB]:access %s function when usb clock is off 0x%X\n",

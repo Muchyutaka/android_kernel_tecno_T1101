@@ -2020,11 +2020,17 @@ int mtk_cfg80211_vendor_event_rssi_beyond_range(
 	struct ADAPTER *prAdapter;
 	uint8_t ucBssIndex = AIS_DEFAULT_INDEX;
 
-	ASSERT(wiphy);
-	ASSERT(wdev);
+	if (!wiphy || !wdev)
+		return -EINVAL;
 
 	WIPHY_PRIV(wiphy, prGlueInfo);
-	ASSERT(prGlueInfo);
+	if (!prGlueInfo || !prGlueInfo->prAdapter)
+		return -EINVAL;
+
+	prAdapter = prGlueInfo->prAdapter;
+	prAisBssInfo = aisGetAisBssInfo(prAdapter, ucBssIndex);
+	if (!prAisBssInfo)
+		return -EINVAL;
 
 	DBGLOG(REQ, TRACE, "vendor command rssi=%d\r\n", rssi);
 	kalMemZero(&rRSSIEvt,
@@ -2039,12 +2045,10 @@ int mtk_cfg80211_vendor_event_rssi_beyond_range(
 		return -ENOMEM;
 	}
 
-	prAdapter = prGlueInfo->prAdapter;
-	prAisBssInfo = aisGetAisBssInfo(prAdapter, ucBssIndex);
 	kalMemCopy(rRSSIEvt.BSSID, prAisBssInfo->aucBSSID,
 		   sizeof(uint8_t) * MAC_ADDR_LEN);
 
-	rRSSIEvt.version = 1; /* RSSI_MONITOR_EVT_VERSION = 1 */
+	rRSSIEvt.version = 1;
 	if (rssi > PARAM_WHQL_RSSI_MAX_DBM)
 		rssi = PARAM_WHQL_RSSI_MAX_DBM;
 	else if (rssi < -120)
@@ -2054,15 +2058,10 @@ int mtk_cfg80211_vendor_event_rssi_beyond_range(
 	       "RSSI Event: version=%d, rssi=%d, BSSID=" MACSTR "\r\n",
 	       rRSSIEvt.version, rRSSIEvt.rssi, MAC2STR(rRSSIEvt.BSSID));
 
-	/*NLA_PUT_U32(skb, GOOGLE_RSSI_MONITOR_EVENT, rssi);*/
-	{
-		/* unsigned int __tmp = rssi; */
-
-		if (unlikely(nla_put(skb, WIFI_EVENT_RSSI_MONITOR,
-				     sizeof(struct PARAM_RSSI_MONITOR_EVENT),
-				     &rRSSIEvt) < 0))
-			goto nla_put_failure;
-	}
+	if (unlikely(nla_put_nohdr(skb,
+				   sizeof(struct PARAM_RSSI_MONITOR_EVENT),
+				   &rRSSIEvt) < 0))
+		goto nla_put_failure;
 
 	cfg80211_vendor_event(skb, GFP_KERNEL);
 	return 0;

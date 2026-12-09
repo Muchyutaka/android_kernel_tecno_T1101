@@ -102,6 +102,7 @@ CHECKS = {
     'wifi-roaming-global': ('wifi-roaming-global-check.py', []),
     'wifi-roaming-slot': ('wifi-roaming-slot-check.py', []),
     'wifi-roaming-transaction': ('wifi-roaming-transaction-check.py', []),
+    'wifi-rssi-monitor-event': ('wifi-rssi-monitor-event-check.py', [TREE]),
     'wifi-scan-allocation': ('wifi-scan-allocation-check.py', ['--tree', TREE]),
     'wifi-tail-bounds': ('wifi-tail-bounds-check.py', []),
     'wifi-tail-count': ('wifi-tail-count-check.py', []),

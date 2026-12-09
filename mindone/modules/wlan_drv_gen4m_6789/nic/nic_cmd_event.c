@@ -4359,18 +4359,25 @@ void nicEventRssiMonitor(IN struct ADAPTER *prAdapter,
 	IN struct WIFI_EVENT *prEvent)
 {
 	int32_t rssi = 0;
-	struct GLUE_INFO *prGlueInfo;
 	struct wiphy *wiphy;
 	struct net_device *dev;
 
-	prGlueInfo = prAdapter->prGlueInfo;
+	if (!prAdapter || !prAdapter->prGlueInfo || !prEvent)
+		return;
+
+	if (prEvent->u2PacketLength <
+	    offsetof(struct WIFI_EVENT, aucBuffer) + sizeof(int32_t))
+		return;
+
 	wiphy = wlanGetWiphy();
+	if (!wiphy)
+		return;
 
 	kalMemCopy(&rssi, prEvent->aucBuffer, sizeof(int32_t));
 	DBGLOG(RX, TRACE, "EVENT_ID_RSSI_MONITOR value=%d\n", rssi);
 	dev = wlanGetNetDev(prAdapter->prGlueInfo,
 			AIS_DEFAULT_INDEX);
-	if (dev != NULL) {
+	if (dev != NULL && dev->ieee80211_ptr != NULL) {
 		mtk_cfg80211_vendor_event_rssi_beyond_range(wiphy,
 			dev->ieee80211_ptr, rssi);
 	}

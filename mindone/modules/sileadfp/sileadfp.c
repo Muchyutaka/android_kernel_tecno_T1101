@@ -80,6 +80,7 @@ static const unsigned char silfp_config[48] = {
 
 #define SILFP_RESET_LOW_MS_DEFAULT	5
 #define SILFP_RESET_HIGH_MS_DEFAULT	3
+#define SILFP_WAKE_HOLD_MS		2500
 
 struct silfp_event {
 	struct list_head list;
@@ -297,7 +298,7 @@ int silfp_touch_event_handler(u8 *touchdata)
 
 	fp_dev->lasttouchmode = mode;
 	if (fp_dev->ws_hal)
-		pm_wakeup_ws_event(fp_dev->ws_hal, 2500, false);
+		pm_wakeup_ws_event(fp_dev->ws_hal, SILFP_WAKE_HOLD_MS, false);
 
 	return 0;
 }
@@ -308,7 +309,7 @@ static irqreturn_t silfp_irq_handler(int irq, void *data)
 	struct silead_fp_dev *fp_dev = data;
 
 	if (fp_dev->ws_irq)
-		pm_wakeup_ws_event(fp_dev->ws_irq, 2500, false);
+		pm_wakeup_ws_event(fp_dev->ws_irq, SILFP_WAKE_HOLD_MS, false);
 
 	queue_work_on(WORK_CPU_UNBOUND, silfp_wq, &fp_dev->work);
 	complete(&fp_dev->irq_completion);
@@ -529,8 +530,13 @@ static long silfp_ioctl(struct file *filp, unsigned int cmd,
 			return -EINVAL;
 		if (copy_from_user(&hold, (void __user *)arg, 1))
 			return -EFAULT;
-		if (hold && fp_dev->ws_irq)
-			pm_wakeup_ws_event(fp_dev->ws_irq, 2500, false);
+		if (fp_dev->ws_irq) {
+			if (hold)
+				pm_wakeup_ws_event(fp_dev->ws_irq,
+						   SILFP_WAKE_HOLD_MS, false);
+			else
+				__pm_relax(fp_dev->ws_irq);
+		}
 		ret = 0;
 		break;
 	}

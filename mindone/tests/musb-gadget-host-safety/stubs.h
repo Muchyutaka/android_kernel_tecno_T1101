@@ -36,6 +36,8 @@ typedef uint32_t u32;
 #define USB_EVENT_ID 1
 #define DBG(lvl, fmt, ...) do {} while (0)
 #define DBG_LIMIT(lvl, fmt, ...) do {} while (0)
+#define WARNING(fmt, ...) do {} while (0)
+#define ERR(fmt, ...) do {} while (0)
 #define QMU_INFO(fmt, ...) do {} while (0)
 #define QMU_ERR(fmt, ...) do {} while (0)
 

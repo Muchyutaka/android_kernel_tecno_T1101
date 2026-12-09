@@ -2222,7 +2222,7 @@ void musb_host_rx(struct musb *musb, u8 epnum)
 		status = -EPIPE;
 
 	} else if (rx_csr & MUSB_RXCSR_H_ERROR) {
-		DBG(0, "end %d RX proto error,rxtoggle=0x%x\n", epnum,
+		WARNING("end %d RX proto error,rxtoggle=0x%x\n", epnum,
 		    musb_readl(mbase, MUSB_RXTOG));
 
 		status = -EPROTO;
@@ -2711,7 +2711,7 @@ static int musb_schedule(struct musb *musb, struct musb_qh *qh, int is_in)
 
 		epnum = hw_end = ep_group_match(musb, qh, is_in, group_type);
 		if (!hw_end) {
-			DBG(0, "musb::error!not find a ep for the urb\r\n");
+			WARNING("musb::error!not find a ep for the urb\r\n");
 			return -ENOSPC;
 		}
 
@@ -2732,7 +2732,7 @@ static int musb_schedule(struct musb *musb, struct musb_qh *qh, int is_in)
 	}
 
 	if (!hw_end) {
-		DBG(0, "musb::error!not find a ep for the urb\r\n");
+		WARNING("musb::error!not find a ep for the urb\r\n");
 		return -ENOSPC;
 	}
 #endif
@@ -3179,7 +3179,7 @@ static int musb_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
 						mtk_host_qmu_concurrent);
 #endif
 			if (qh->type != USB_ENDPOINT_XFER_CONTROL) {
-				DBG(0, "why here, this is ring case?\n");
+				WARNING("why here, this is ring case?\n");
 				dump_stack();
 			}
 
@@ -3298,7 +3298,7 @@ static void musb_h_disable(struct usb_hcd *hcd, struct usb_host_endpoint *hep)
 		}
 	} else {
 		if (qh->type != USB_ENDPOINT_XFER_CONTROL) {
-			DBG(0, "why here, this is ring case?\n");
+			WARNING("why here, this is ring case?\n");
 			musb_bug();
 		}
 

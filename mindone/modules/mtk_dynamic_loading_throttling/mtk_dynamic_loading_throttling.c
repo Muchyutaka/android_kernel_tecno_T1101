@@ -452,8 +452,8 @@ static int get_dlpt_imix(void)
 
 	imix = (curr_avg + (volt_avg - lbatInt1) * 1000 / dlpt.imix_r) / 10;
 
-	pr_info("[%s] %d,%d,%d,%d\n"
-		, __func__, volt_avg, curr_avg, dlpt.imix_r, imix);
+	pr_debug("[%s] %d,%d,%d,%d\n"
+		 , __func__, volt_avg, curr_avg, dlpt.imix_r, imix);
 
 	if (imix < 0) {
 		pr_notice("[dlpt] imix= %d < 0\n", imix);
@@ -503,9 +503,9 @@ static int dlpt_notify_handler(void *unused)
 			dlpt_update_imix(dlpt.imix);
 			exec_dlpt_callback(dlpt.imix);
 
-			pr_info("[DLPT_final] %d,%d,%d,%d\n"
-				, dlpt.imix, pre_ui_soc
-				, cur_ui_soc, IMAX_MAX_VALUE);
+			pr_debug("[DLPT_final] %d,%d,%d,%d\n"
+				 , dlpt.imix, pre_ui_soc
+				 , cur_ui_soc, IMAX_MAX_VALUE);
 		}
 		pre_ui_soc = cur_ui_soc;
 
@@ -692,7 +692,7 @@ static int __maybe_unused dlpt_resume(struct device *d)
 {
 	mutex_lock(&dlpt.notify_lock);
 	dlpt.suspend_flag = false;
-	update_dlpt_imix_r();
+	retry_dlpt_imix_r();
 	mutex_unlock(&dlpt.notify_lock);
 	wake_up_interruptible(&dlpt.notify_waiter);
 	return 0;

@@ -30,7 +30,7 @@ static void musb_host_check_disconnect(struct musb *musb)
 	is_con = musb->port1_status & USB_PORT_STAT_CONNECTION;
 
 	if (opstate == MUSB_OPSTATE_HOST_WAIT_DEV && is_con) {
-		DBG(0, "disconnect when suspend");
+		WARNING("disconnect when suspend");
 		musb->int_usb |= MUSB_INTR_DISCONNECT;
 		musb->xceiv->otg->state = OTG_STATE_A_HOST;
 		musb_interrupt(musb);
@@ -92,7 +92,7 @@ int musb_port_suspend(struct musb *musb, bool do_suspend)
 			musb_platform_try_idle(musb, 0);
 			break;
 		default:
-			DBG(0, "bogus rh suspend? %s\n",
+			WARNING("bogus rh suspend? %s\n",
 				otg_state_string(musb->xceiv->otg->state));
 		}
 	} else if (power & MUSB_POWER_SUSPENDM) {

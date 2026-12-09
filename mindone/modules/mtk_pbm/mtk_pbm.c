@@ -114,8 +114,8 @@ static unsigned int ma_to_mw(unsigned int bat_cur)
 
 	bat_vol = prop.intval / 1000;
 	ret_val = (unsigned int)(((u64)bat_vol * bat_cur) / 1000);
-	pr_info("[%s] %d(mV) * %d(mA) = %d(mW)\n",
-		__func__, bat_vol, bat_cur, ret_val);
+	pr_debug("[%s] %d(mV) * %d(mA) = %d(mW)\n",
+		 __func__, bat_vol, bat_cur, ret_val);
 
 	return ret_val;
 }

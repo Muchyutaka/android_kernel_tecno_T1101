@@ -188,6 +188,8 @@ static int clk_enable_calls;
 static int clk_disable_calls;
 
 #define DBG(level, fmt, ...) do { (void)(level); } while (0)
+#define WARNING(fmt, ...) do {} while (0)
+#define ERR(fmt, ...) do {} while (0)
 #define spin_lock_irqsave(l, f) do { (void)(l); (f) = 0; } while (0)
 #define spin_unlock_irqrestore(l, f) do { (void)(l); (void)(f); } while (0)
 #define test_bit(nr, addr) (((*(addr)) & (1UL << (nr))) != 0)

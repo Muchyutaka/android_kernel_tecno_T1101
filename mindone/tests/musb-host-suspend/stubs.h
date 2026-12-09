@@ -198,6 +198,8 @@ static int devctl_read_calls;
 	else if ((level) >= 2) \
 		dbg2_count++; \
 } while (0)
+#define WARNING(fmt, ...) do {} while (0)
+#define ERR(fmt, ...) do {} while (0)
 
 static unsigned long msecs_to_jiffies(unsigned int m)
 {

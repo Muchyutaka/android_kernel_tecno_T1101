@@ -2448,6 +2448,9 @@ ddk_submodule(
     includes = [
         "mt635x_auxadc",
     ],
+    local_defines = [
+        "DYNAMIC_DEBUG_MODULE",
+    ],
     copts = _MINDONE_COPTS,
     deps = [":mindone_headers"],
 )
@@ -3259,6 +3262,7 @@ ddk_submodule(
         "mtk_dynamic_loading_throttling",
     ],
     local_defines = [
+        "DYNAMIC_DEBUG_MODULE",
         "CONFIG_MTK_DYNAMIC_LOADING_POWER_THROTTLING=1",
     ],
     copts = _MINDONE_COPTS,
@@ -3777,6 +3781,7 @@ ddk_submodule(
         "include",
     ],
     local_defines = [
+        "DYNAMIC_DEBUG_MODULE",
         "CONFIG_MTK_DYNAMIC_LOADING_POWER_THROTTLING=1",
         "CONFIG_MTK_MDPM=1",
     ],
@@ -4294,6 +4299,7 @@ ddk_module(
         "include",
     ],
     local_defines = [
+        "DYNAMIC_DEBUG_MODULE",
         "CONFIG_NOP_USB_XCEIV=1",
         "CONFIG_64BIT=1",
         "CONFIG_DEBUG_FS=1",
