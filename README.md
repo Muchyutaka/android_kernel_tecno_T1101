@@ -1,3 +1,9 @@
+> [!NOTE]
+> This is a T1101 fork of `iasnezhkov/android_kernel_ikko_mindone` (same MT6789 SoC,
+> Linux 6.18 GKI). The automated `build-kernel.yml` workflow builds the current
+> shared MT6789 kernel set. Board-specific DTB/modules still need to be ported
+> from the T1101 stock `vendor_boot` before flashing to a T1101 (see `docs/PORTING.md`).
+
 <!-- SPDX-License-Identifier: GPL-2.0 -->
 <!-- SPDX-FileCopyrightText: 2026 The LineageOS Project -->
 
