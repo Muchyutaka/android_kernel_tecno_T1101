@@ -4,8 +4,6 @@
 name: Kernel Build - T1101 (Linux 6.18 GKI)
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
