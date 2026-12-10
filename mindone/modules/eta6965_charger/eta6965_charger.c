@@ -914,6 +914,25 @@ static void eta6965_remove(struct i2c_client *client)
 		wakeup_source_unregister(eta->ws);
 }
 
+static void eta6965_shutdown(struct i2c_client *client)
+{
+	struct eta6965_device *eta = i2c_get_clientdata(client);
+	int ret;
+
+	if (!eta || !eta->is_secondary)
+		return;
+	ret = eta6965_logic(eta, ETA_OP_ENABLE, 0, NULL);
+	if (!ret)
+		return;
+	dev_warn(eta->dev, "eta6965_sec: shutdown disable failed: %d\n", ret);
+	mutex_lock(&eta->lock);
+	ret = mindone_eta_io_pin(eta, 0);
+	mutex_unlock(&eta->lock);
+	if (ret)
+		dev_warn(eta->dev, "eta6965_sec: shutdown CE high failed: %d\n",
+			 ret);
+}
+
 static const struct of_device_id eta6965_of_match[] = {
 	{ .compatible = "mediatek,eta6965_chg_driver" },
 	{ .compatible = "mediatek,eta6965_chg_sec" },
@@ -1010,6 +1029,7 @@ static struct i2c_driver eta6965_driver = {
 		    .dev_groups = eta6965_groups },
 	.probe = eta6965_probe,
 	.remove = eta6965_remove,
+	.shutdown = eta6965_shutdown,
 	.id_table = eta6965_i2c_id,
 };
 static char *eta6965_supplied_to[] = {
@@ -1117,10 +1137,17 @@ static int eta6965_plat_probe(struct platform_device *pdev)
 		low = pinctrl_lookup_state(pinctrl, "psc_chg_en_low");
 		high = pinctrl_lookup_state(pinctrl, "psc_chg_en_high");
 		if (!IS_ERR(low) && !IS_ERR(high)) {
+			if (is_sec) {
+				ret = pinctrl_select_state(pinctrl, high);
+				if (ret) {
+					dev_err(&pdev->dev,
+						"eta6965_sec: CE high select failed: %d\n",
+						ret);
+					goto release;
+				}
+			}
 			binding->pinctrl = pinctrl;
 			mutex_lock(&eta->lock);
-			if (is_sec)
-				pinctrl_select_state(pinctrl, high);
 			eta->ce_low = low;
 			eta->ce_high = high;
 			eta->pinctrl = pinctrl;

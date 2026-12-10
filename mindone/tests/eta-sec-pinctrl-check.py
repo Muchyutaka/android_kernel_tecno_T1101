@@ -57,7 +57,7 @@ struct device {
 	struct dev_links_info links;
 };
 struct platform_device { struct device dev; };
-struct i2c_client { int dummy; };
+struct i2c_client { void *data; };
 struct delayed_work { int dummy; };
 struct wakeup_source { int dummy; };
 struct pinctrl { int id; };
@@ -149,8 +149,11 @@ static int mock_pin_select_count;
 static int mock_psy_reg_count;
 static int mock_reg_reg_count;
 static bool mock_reg01_en[2];
+static int mock_select_err;
+static int mock_logic_err;
 
 static void *charger_get_data(struct charger_device *d) { return d->drvdata; }
+static void *i2c_get_clientdata(struct i2c_client *c) { return c->data; }
 static void *dev_get_drvdata(struct device *d) { return d->drvdata; }
 static const void *device_get_match_data(struct device *d) { return d->match_data; }
 static void *dev_fwnode(struct device *d) { return d; }
@@ -186,6 +189,8 @@ static struct pinctrl_state *pinctrl_lookup_state(struct pinctrl *p, const char 
 static int pinctrl_select_state(struct pinctrl *p, struct pinctrl_state *s)
 {
 	assert(p != NULL && s != NULL);
+	if (mock_select_err)
+		return mock_select_err;
 	mock_last_pin = s->name;
 	mock_pin_select_count++;
 	return 0;
@@ -221,6 +226,8 @@ static int eta6965_logic(struct eta6965_device *eta, u32 op, u32 arg, u32 *out)
 	int idx = eta->is_secondary ? 1 : 0;
 
 	if (op == ETA_OP_ENABLE) {
+		if (mock_logic_err)
+			return mock_logic_err;
 		mutex_lock(&eta->lock);
 		mock_reg01_en[idx] = arg != 0;
 		mindone_eta_io_pin(eta, arg ? 1 : 0);
@@ -258,6 +265,8 @@ static void reset_mocks(void)
 	mock_reg_reg_count = 0;
 	mock_reg01_en[0] = false;
 	mock_reg01_en[1] = false;
+	mock_select_err = 0;
+	mock_logic_err = 0;
 	g_eta6965 = NULL;
 	g_eta6965_sec = NULL;
 	eta6965_otg_binding = NULL;
@@ -272,7 +281,10 @@ int main(void)
 	struct eta6965_device sec = { .dev = &sec_dev, .is_secondary = true };
 	struct charger_device sec_chg = { .drvdata = &sec };
 	struct platform_device sec_pdev = { 0 };
+	struct i2c_client pri_client = { .data = &pri };
+	struct i2c_client sec_client = { .data = &sec };
 	const void *mdata;
+	int pin_selects;
 	bool en = true;
 
 	reset_mocks();
@@ -304,6 +316,13 @@ int main(void)
 	assert(eta6965_sec_binding == NULL);
 
 	mock_pinctrl_err = 0;
+	mock_select_err = -EIO;
+	assert(eta6965_plat_probe(&sec_pdev) == -EIO);
+	assert(eta6965_sec_binding == NULL);
+	assert(sec.pinctrl == NULL && sec.ce_high == NULL);
+	assert(sec_dev.refcount == 0);
+
+	mock_select_err = 0;
 	assert(eta6965_plat_probe(&sec_pdev) == 0);
 	assert(eta6965_sec_binding != NULL && eta6965_sec_binding->active);
 	assert(eta6965_otg_binding == NULL);
@@ -322,6 +341,24 @@ int main(void)
 
 	assert(eta6965_chg_ops.enable_chip(&sec_chg, true) == 0);
 	assert(!strcmp(mock_last_pin, "psc_chg_en_low"));
+
+	pin_selects = mock_pin_select_count;
+	eta6965_shutdown(&pri_client);
+	assert(mock_pin_select_count == pin_selects);
+	assert(mock_reg01_en[0] == false);
+	assert(mock_reg01_en[1] && !strcmp(mock_last_pin, "psc_chg_en_low"));
+
+	eta6965_shutdown(&sec_client);
+	assert(!mock_reg01_en[1] && !strcmp(mock_last_pin, "psc_chg_en_high"));
+	assert(sec.pinctrl == &mock_pinctrl);
+
+	assert(eta6965_chg_ops.enable_chip(&sec_chg, true) == 0);
+	assert(!strcmp(mock_last_pin, "psc_chg_en_low"));
+	mock_logic_err = -ENODEV;
+	eta6965_shutdown(&sec_client);
+	mock_logic_err = 0;
+	assert(mock_reg01_en[1] && !strcmp(mock_last_pin, "psc_chg_en_high"));
+
 	eta6965_plat_remove(&sec_pdev);
 	assert(!strcmp(mock_last_pin, "psc_chg_en_high"));
 	assert(sec.pinctrl == NULL && eta6965_sec_binding == NULL);
@@ -333,10 +370,16 @@ int main(void)
 
 MUTATIONS = [
     ('drop sec compatible', '{ .compatible = "mediatek,eta6965_chg_sec", .data = (const void *)1 },', ''),
-    ('drop initial ce_high on sec bind', 'if (is_sec)\n\t\t\t\tpinctrl_select_state(pinctrl, high);', ''),
     ('drop is_chip_enabled op', '\t.is_chip_enabled\t= eta_op_is_chip_enabled,\n', ''),
     ('drop EPROBE_DEFER propagation', 'if (PTR_ERR(pinctrl) == -EPROBE_DEFER) {', 'if (0) {'),
+    ('drop initial ce_high on sec bind',
+     '\t\t\tif (is_sec) {\n\t\t\t\tret = pinctrl_select_state(pinctrl, high);\n',
+     '\t\t\tif (0) {\n\t\t\t\tret = pinctrl_select_state(pinctrl, high);\n'),
+    ('ignore ce_high select error', '\t\t\t\tif (ret) {\n', '\t\t\t\tif (0) {\n'),
+    ('shutdown skips the secondary', 'if (!eta || !eta->is_secondary)', 'if (!eta || eta->is_secondary)'),
+    ('shutdown drops the CE fallback', '\tret = mindone_eta_io_pin(eta, 0);\n', '\tret = 0;\n'),
 ]
+DRIVER_REQUIRED = '\t.shutdown = eta6965_shutdown,\n'
 
 
 def extract_block(text, start_pat, end_pat):
@@ -352,8 +395,9 @@ def build_and_run(source, work, tag):
     en_ops = en_ops[:en_ops.rindex('static int eta_op_plug_in(')]
     en_ops = re.sub(r'static int eta_op_send_ta_current_pattern.*?^\}\n', '', en_ops, flags=re.S | re.M)
     chg_ops = extract_block(source, 'static const struct charger_ops eta6965_chg_ops = {', '\n};\n')
+    shutdown = extract_block(source, 'static void eta6965_shutdown(', '\n}\n')
     plat = extract_block(source, 'static void eta6965_platform_release(', 'MODULE_DEVICE_TABLE(of, eta6965_plat_of_match);')
-    c_src = '\n'.join([STUBS, structs, io_pin, LOGIC_IMPL, en_ops, chg_ops, plat, TESTS])
+    c_src = '\n'.join([STUBS, structs, io_pin, LOGIC_IMPL, en_ops, chg_ops, shutdown, plat, TESTS])
     c_path = work / (tag + '.c')
     bin_path = work / tag
     c_path.write_text(c_src)
@@ -404,6 +448,9 @@ def main():
     tree = args.tree.resolve()
     check_dt(tree)
     source = (tree / SOURCE).read_text()
+    driver = extract_block(source, 'static struct i2c_driver eta6965_driver = {', '\n};\n')
+    if DRIVER_REQUIRED not in driver:
+        raise SystemExit(CHECK + ': i2c_driver eta6965_driver must set .shutdown = eta6965_shutdown')
     with tempfile.TemporaryDirectory(prefix='eta-sec-') as d:
         work = Path(d)
         ok, msg = build_and_run(source, work, 'real')
@@ -415,7 +462,8 @@ def main():
             ok, _ = build_and_run(source.replace(old, new, 1), work, 'mut%d' % idx)
             if ok:
                 raise SystemExit(CHECK + ': mutation survived: ' + label)
-    print('PASS %s: DT + secondary pinctrl lifecycle + chip-enable ops + %d mutations caught' % (CHECK, len(MUTATIONS)))
+    print('PASS %s: DT + secondary pinctrl lifecycle + chip-enable ops + shutdown + %d mutations caught'
+          % (CHECK, len(MUTATIONS)))
 
 
 if __name__ == '__main__':

@@ -196,11 +196,11 @@ static struct imgsensor_info_struct imgsensor_info = {
 	.sensor_mode_num = 8,	/* support sensor mode num */
 	.frame_time_delay_frame = 2,
 
-	.cap_delay_frame = 3,	/* enter capture delay frame num */
-	.pre_delay_frame = 3,	/* enter preview delay frame num */
+	.cap_delay_frame = 2,	/* enter capture delay frame num */
+	.pre_delay_frame = 2,	/* enter preview delay frame num */
 	.video_delay_frame = 3,	/* enter video delay frame num */
 	.hs_video_delay_frame = 3,
-	.slim_video_delay_frame = 3,	/* enter slim video delay frame num */
+	.slim_video_delay_frame = 2,	/* enter slim video delay frame num */
 	.custom1_delay_frame = 2,	/* enter custom1 delay frame num */
 	.custom2_delay_frame = 2,	/* enter custom2 delay frame num */
 	.custom3_delay_frame = 2,
