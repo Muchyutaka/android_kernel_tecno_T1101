@@ -1,5 +1,4 @@
 mtk_disp_notify.ko
-hynitron_touch.ko
 log_store.ko
 nvmem_mtk_devinfo.ko
 mtk_wdt.ko
