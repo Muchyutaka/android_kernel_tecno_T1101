@@ -5886,7 +5886,6 @@ kernel_module_group(
         ":mindone_batch_l4_0",
         ":ged",
         ":mindone_batch_l1_2",
-        ":hynitron_touch",
         ":imgsensor_isp6s",
         ":mindone_batch_l0_5",
         ":mainaf",
